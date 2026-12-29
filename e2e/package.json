@@ -3,5 +3,5 @@
   "private": true,
   "description": "Runs the sign-in and connected-apps pages in a real browser.",
   "scripts": { "test": "node signin.js" },
-  "devDependencies": { "playwright": "1.63.0" }
+  "devDependencies": { "playwright": "1.66.1" }
 }
