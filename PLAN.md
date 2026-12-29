@@ -11,7 +11,7 @@ Builds on `HANDOFF.md` and its skills. Where they differ, this plan wins, and th
 | Admin access | A separate `mcp_admins` collection. `_superusers` cannot be used for a profile |
 | API keys | Account owners and superusers can create them. `mcp.yaml` sets who may, per profile |
 | New PocketBase versions | Nightly publishes every stable version, minor ones included, once all tests pass |
-| Database upgrades | Applied automatically at startup. No local copy is made first; the README tells people to back up |
+| Database upgrades | Normal PocketBase migrations, which `serve` applies at startup. We add no upgrade mechanism of our own and make no local copy first; the README tells people to back up |
 
 Assumed. Say so if any is wrong:
 
@@ -60,7 +60,7 @@ internal/records      record tools
 internal/custom       registry, JS bindings, jobs, cron, resources
 internal/connections  list and revoke apps and keys
 internal/web          consent and connected-apps pages, embedded in the binary
-internal/migrations   our system collections
+internal/migrations   our system collections, registered as PocketBase system migrations
 ```
 
 A request goes: token -> profile -> scope -> whitelist -> input validation -> PocketBase router or custom handler -> audit log.
