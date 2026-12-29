@@ -5,7 +5,7 @@ description: Use when building, upgrading, testing, releasing or reviewing the P
 
 # Build and maintain the PocketBase MCP image
 
-One custom Go binary holds PocketBase, an OAuth server and an MCP server. The same code is published as a Go module. If `HANDOFF.md` is available, read it first: it has the plan, open questions and repository setup.
+One custom Go binary holds PocketBase, an OAuth server and an MCP server. The same code is published as a Go module. Read `PLAN.md` first. It has the decisions, the phases and the corrections to `HANDOFF.md`.
 
 The contract with users is `mcp.schema.json` plus the `pocketbase-mcp-project` and `pocketbase-mcp-resources` skills. When the code must differ, change the schema, skills and examples in the same pull request, and tell the user.
 
@@ -14,7 +14,7 @@ The contract with users is `mcp.schema.json` plus the `pocketbase-mcp-project` a
 The owner approved these. Do not relax one without asking.
 
 1. Expose nothing by default, and refuse to start if the config is invalid or missing.
-2. Never expose `_superusers` or another system collection as data. A profile may use `_superusers` only to sign callers in.
+2. Never expose `_superusers` or another system collection as data. A profile may use `_superusers` to sign callers in, with OAuth or API keys. The server then logs a warning at startup.
 3. Projects pin exact image versions, never `latest`.
 4. Leave out PocketBase's self-update command.
 5. One `pb_data` volume and one running container per project.
@@ -24,9 +24,12 @@ The owner approved these. Do not relax one without asking.
 - Since v0.41.0 the Go module is `ganigeorgiev.com/pocketbase/pocketbase`. The archived GitHub repository stops at v0.40.6.
 - The newest version seen was v0.43.3. It is pre-1.0: read the changelog before each upgrade.
 - Since v0.42.0 the `pbRejectUnknownToken` middleware returns 401 for tokens PocketBase did not issue. Unbind it on the MCP paths only, with `apis.DefaultRejectUnknownTokenMiddlewareId`, and authenticate every request in the handler.
-- `github.com/velastack/pocketbase-oauth` (MIT, v0.1.0) provides OAuth 2.1 with CIMD. It refuses consent from superusers. Token introspection is a superuser-only HTTP endpoint with no exported Go function. Prefer adding a small exported function in a fork, and offer it upstream, over reading `_oauthTokens` directly.
-- `replace` in our `go.mod` does not reach projects that import our module. Give a fork its own module path.
-- The plugin serves `GET /api/oauth/grants` and `DELETE /api/oauth/grants/{id}` for the signed-in user. It deletes expired grants, and `lastUsed` is accurate only to about an hour.
+- `github.com/luikyv/go-oidc` (MIT, v0.27.0) is the OAuth server. Its CIMD support is marked experimental. Only `internal/oauth/oidc` may import it; everything else uses `oauth.AuthServer`. Run `oauthtest` on every update.
+- Its `Introspect` also accepts refresh tokens, and it fetches `sector_identifier_uri` from a client document without its own address check. The adapter covers both, and tests guard them.
+- The MCP SDK runs tool handlers in their own goroutine. A panic there stops the whole server, so `internal/server` recovers from it.
+- Go's regular expressions have no lookahead, so `mcp.schema.json` must not use it.
+- `Any("/mcp")` conflicts with the static file route and stops startup. Register each method separately.
+- `replace` in our `go.mod` does not reach projects that import our module. A fork would need its own module path.
 - MCP revision 2026-07-28 prefers CIMD, deprecates DCR, removes protocol sessions, and requires `ttlMs` and `cacheScope` on list and resource results.
 
 ## Build order
@@ -38,20 +41,21 @@ Test each stage before the next.
 3. Config loader, run after migrations. Follow the schema, and also reject unknown collections, fields, cron IDs, tools and resources, and duplicate paths, auth collections or names. Name the bad key in the error.
 4. One MCP endpoint per profile with the official MCP Go SDK, and record tools generated from the whitelist.
 5. API keys in a superuser-only collection: hash, prefix, owner, profile, scopes, expiry, last use, revoked. Generate at least 32 random bytes, and show a key once.
-6. OAuth plugin, consent page, and protected-resource metadata (RFC 9728) per profile path.
+6. Consent page, and protected-resource metadata (RFC 9728) per profile path.
 7. Connection endpoints and page.
 8. Custom tools: routes first, then `mcpTool`, cron, jobs and resources.
 9. Audit log, limits and the published Go module.
 
 ## Authentication
 
-- OAuth token: active, audience equals this profile's URL, the profile's auth collection, then scope. The plugin can issue tokens to any non-superuser auth collection, so a valid token alone is not enough.
+- OAuth token: active, audience equals this profile's URL, the profile's auth collection, then scope. One OAuth server serves every profile, so a valid token alone is not enough: compare `Identity.Profile`.
 - API key: hash, not revoked, not expired, profile, owner still exists, then scope.
 - Consent page: match `resource` to a profile and refuse unknown ones. Accept sign-in only from that profile's collection. Show the redirect host and send `Content-Security-Policy: frame-ancestors 'none'`.
+- Pages come from `internal/web`. Projects override them with `mcp_ui`, so the keys in `consentData`, the `--mcp-*` variables, the `mcp-*` class names and the `head` and `signin-form` partials are a public contract: add to them, but do not rename or remove. Put new sign-in methods inside `signin-form`, so custom pages get them without changes. Security headers and the startup check stay in Go.
 - Every 401 carries `WWW-Authenticate` with the `resource_metadata` URL of that path.
 - Check the `Origin` header on the MCP paths.
 - Never give a client a real PocketBase user or superuser token.
-- `_superusers` with CIMD needs a plugin patch. The schema refuses it for now.
+- A changed password ends the account's connections and API keys.
 
 ## Record tools
 
@@ -65,12 +69,12 @@ Test each stage before the next.
 
 ### mcpTool in JS
 
-Unproven. Prototype it first, and keep route tools as the fallback.
+A prototype on v0.43.3 worked. Route tools stay as the fallback.
 
 - Inject the function through the `jsvm` plugin's runtime init hook. Check that the hook exists in the pinned version.
 - Build it on `routerAdd`: register the metadata in Go and the handler as an internal route. PocketBase then handles isolation and runtime pooling.
 - The init hook may run once per runtime. Make registration safe to repeat, but fail on two different tools with one name.
-- Refuse direct calls to these internal routes. Use a random secret made at startup and sent only by the MCP layer. Never log it.
+- Refuse direct calls to these internal routes. Guard them with a private Go context value that only the MCP layer sets.
 - Validate input before calling the handler, and call it as the signed-in caller so `e.auth` is set.
 - A defined tool stays unreachable until a profile lists it.
 

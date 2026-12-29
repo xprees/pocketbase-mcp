@@ -32,7 +32,7 @@ Throwaway code on PocketBase v0.43.3, MCP Go SDK v1.9.1 and go-oidc v0.27.0. All
 - go-oidc ran on PocketBase collections: CIMD, consent, PKCE, code redemption, refresh rotation, reuse detection, per-profile resources and password-change revocation.
 - In 20 rounds of 8 concurrent redemptions, no code succeeded more than once.
 
-Not tested yet: a real Claude sign-in, go-oidc's own protection when fetching client documents, social sign-in, Docker builds, and every workflow.
+Not tested yet: a real Claude sign-in, social sign-in, and the Nightly, Release and Publish workflows. Those three are added in Phase 4.
 
 ## 3. Corrections to the handoff
 
@@ -79,14 +79,23 @@ type AuthServer interface {
 
 `Identity` and `Grant` are our own types. A shared test suite runs against any implementation, so the library can be replaced. Replacing it would sign connected apps out.
 
+The pages can be redesigned per project, from a `mcp_ui` directory next to `pb_data`:
+
+- `theme.css` changes colours, font and corners of the built-in pages.
+- `consent.html` and `error.html` replace a page. The sign-in form stays a shared part, so custom pages also get new sign-in methods.
+- `assets/` holds logos and fonts.
+- The server does not start if a page is broken, or hides the app's address, the return address or the scopes.
+- With `--dev`, pages reload on each request and have a preview with sample data.
+
 Rules for the go-oidc adapter:
 
 - Store only hashes of codes and tokens, in system collections.
 - Save grants with a version check, so two simultaneous redemptions or refreshes cannot both succeed.
-- Reusing an old refresh token revokes the grant.
+- Reusing an old refresh token revokes the grant, however old it is. For 30 seconds after a rotation it is only refused, because some clients refresh twice at once.
+- Never accept a refresh token as an access token. The library's own check does.
+- Pass our protected HTTP client for every outgoing request. The library protects only the client document, not addresses inside it.
 - Store a hash of the account's token key in the grant and compare it on every check.
 - Accept `http://localhost:PORT` only when the client's document lists that path without a port.
-- Use its default protected HTTP client for client documents.
 - Serve our own trimmed metadata, and do not mount the OpenID endpoints.
 - Require one known resource, and check that the account belongs to that profile's collection.
 
@@ -101,7 +110,7 @@ authCollection: _superusers
 - Superuser records and other system collections are still never exposed as data.
 - MCP tokens and keys never work on the dashboard or the normal PocketBase API.
 - The docs explain in one short paragraph how to use a separate collection when admins should stay limited by API rules.
-- Superuser OAuth sign-in is untested so far. Phase 0 tests it.
+- Superuser OAuth sign-in works in the automated tests and in a browser. A real Claude sign-in is still to be done in Phase 0.
 
 ## 7. API keys
 
@@ -119,7 +128,8 @@ auth:
 - Removing a creator blocks new keys only. Existing keys work until they expire or are revoked.
 - Owners can always revoke their own keys, and superusers can revoke any.
 - Each key records who created it. It is shown once, stored as a hash, and limited to the profile's scopes.
-- MCP tokens and API keys cannot create keys.
+- MCP tokens and API keys cannot create keys. Neither can a token from PocketBase's impersonate endpoint, at `/api/mcp/keys`.
+- Every MCP call checks the auth collection's `authRule` again, so an account that may no longer sign in loses its apps and keys.
 
 ## 8. Phases
 
@@ -127,33 +137,34 @@ Each phase ends with its tests passing and a pull request.
 
 ### Phase 0: foundation
 
-- [ ] Create `main`; add the handoff files, licence, and skills in `.claude/skills`; replace `OWNER/REPO`
-- [ ] Go module and binary with `jsvm` and `migratecmd`, without self-update
-- [ ] `AuthServer` interface, go-oidc adapter and contract tests, rebuilt properly from the prototype
+- [x] Create `main`; add the handoff files, licence, and skills in `.claude/skills`; replace `OWNER/REPO`
+- [x] Go module and binary with `jsvm` and `migratecmd`, without self-update
+- [x] `AuthServer` interface, go-oidc adapter and contract tests, rebuilt properly from the prototype
+- [x] Sign-in pages that a project can redesign
 - [ ] Sign in with real Claude against a staging server, as a normal account and as a superuser
 
 **Done when:** CI is green on the foundation, and Claude completes sign-in. If go-oidc fails here, only the adapter changes.
 
 ### Phase 1: records and keys
 
-- [ ] Config loader, with errors that name the bad key
-- [ ] Profiles, one MCP endpoint each, and protected-resource metadata
-- [ ] Record tools with operation, field, filter, sort and expand checks
-- [ ] API keys and `apiKeyCreators`
+- [x] Config loader, with errors that name the bad key
+- [x] Profiles, one MCP endpoint each, and protected-resource metadata
+- [x] Record tools with operation, field, filter, sort and expand checks
+- [x] API keys and `apiKeyCreators`. Until Phase 2, only the command line and the dashboard can revoke a key
 
 **Done when:** a client with an API key can use exactly what `mcp.yaml` lists, and `examples/minimal` starts in the image.
 
 ### Phase 2: sign-in and connections
 
 - [ ] Consent page with all enabled sign-in methods
-- [ ] Connection endpoints, connected-apps page and key management
+- [ ] Connection endpoints, connected-apps page and key management. The page can be overridden through `mcp_ui` too
 - [ ] Sign-in from start to finish with Claude and one other client
 
 **Done when:** revoking an app or key stops its next call, and every profile isolation test passes.
 
 ### Phase 3: custom logic
 
-- [ ] Route tools, `mcpTool`, cron triggers and jobs
+- [ ] Route tools, `mcpTool`, cron triggers and jobs. Refuse routes under `/api/mcp`, so that a tool cannot create keys
 - [ ] View resources and `mcpResource`
 - [ ] Go API, tested from a separate module
 
@@ -167,6 +178,7 @@ Each phase ends with its tests passing and a pull request.
 - [ ] Load test, and a backup restored into a fresh container
 - [ ] README, security policy and upgrade guide
 - [ ] Security review by someone who did not write the code
+- [ ] Nightly, Release and Publish workflows from the handoff package
 - [ ] First release, then one full Nightly run
 
 **Done when:** the test list in the image skill passes and the first image is published.

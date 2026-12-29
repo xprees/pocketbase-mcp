@@ -8,11 +8,13 @@ RUN --mount=type=cache,target=/go/pkg/mod go mod download
 COPY . .
 ARG TARGETOS TARGETARCH
 ARG IMAGE_VERSION=dev
+# Only the sign-in test server changes this.
+ARG PACKAGE=./cmd/pocketbase
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
     CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH \
     go build -trimpath -ldflags "-s -w -X main.imageVersion=${IMAGE_VERSION}" \
-    -o /out/pocketbase ./cmd/pocketbase
+    -o /out/pocketbase "$PACKAGE"
 
 FROM alpine:3.24
 RUN apk add --no-cache ca-certificates tzdata \

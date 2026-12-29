@@ -2,10 +2,20 @@
 # Black-box test of a built image, run before anything is published.
 # It covers startup, the unauthenticated surface and persistence. Signed-in
 # behaviour belongs in the Go tests.
-# usage: smoke.sh IMAGE
+# usage: smoke.sh [--example minimal|basic] IMAGE
+# CI uses "minimal" until custom tools exist (Phase 3 of PLAN.md). A release
+# must use "basic", the default.
 set -euo pipefail
-image=${1:?usage: smoke.sh IMAGE}
+example=basic
+if [[ "${1:-}" == "--example" ]]; then
+  example=$2
+  shift 2
+fi
+image=${1:?usage: smoke.sh [--example minimal|basic] IMAGE}
 root=$(cd "$(dirname "$0")/.." && pwd)
+config="$root/examples/$example/mcp.yaml"
+mapfile -t paths < <(sed -n 's/^ *path: *//p' "$config")
+[[ ${#paths[@]} -gt 0 ]] || { echo "no profiles in $config" >&2; exit 1; }
 name="pbmcp-smoke-$$"
 volume="$name-data"
 work=$(mktemp -d)
@@ -25,9 +35,9 @@ fail() {
 }
 
 mounts=(
-  -v "$root/examples/basic/mcp.yaml:/pb/mcp.yaml:ro"
-  -v "$root/examples/basic/pb_migrations:/pb/pb_migrations:ro"
-  -v "$root/examples/basic/pb_hooks:/pb/pb_hooks:ro"
+  -v "$config:/pb/mcp.yaml:ro"
+  -v "$root/examples/$example/pb_migrations:/pb/pb_migrations:ro"
+  -v "$root/examples/$example/pb_hooks:/pb/pb_hooks:ro"
 )
 
 wait_healthy() {
@@ -64,7 +74,7 @@ if grep -Eq '^[[:space:]]+update[[:space:]]' <<<"$help"; then
 fi
 pass "self-update command is absent"
 
-for path in /mcp /mcp/admin; do
+for path in "${paths[@]}"; do
   code=$(mcp_post "$path" "$work/headers")
   [[ "$code" == "401" ]] || fail "$path without a token gives 401 (got $code)"
   grep -iq '^www-authenticate:.*resource_metadata=' "$work/headers" \
@@ -87,6 +97,23 @@ curl -fsS "$base/.well-known/oauth-authorization-server" \
   || fail "CIMD is advertised and DCR is not"
 pass "CIMD is advertised and DCR is not"
 
+if [[ "$example" == "minimal" ]]; then
+  # A real key, from the command line to a record.
+  curl -fsS -o /dev/null "$base/api/collections/users/records" -H 'Content-Type: application/json' \
+    -d '{"email":"smoke@example.com","password":"smoke-test-1","passwordConfirm":"smoke-test-1"}' \
+    || fail "an account can be created"
+  key=$(docker exec "$name" /pb/pocketbase mcp keys create --profile users --account smoke@example.com --name smoke 2>/dev/null) \
+    || fail "the command line creates an API key"
+  result=$(curl -fsS "$base/mcp" -H "Authorization: Bearer $key" -H 'Content-Type: application/json' \
+    -H 'Accept: application/json, text/event-stream' \
+    -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"create_notes","arguments":{"text":"from the smoke test"}}}') \
+    || fail "an API key can call a tool"
+  # The owner is set by a hook, so this also proves that hooks run.
+  grep -q 'from the smoke test' <<<"$result" && grep -Eq '"owner":"[a-z0-9]{15}"' <<<"$result" \
+    || fail "a tool creates a record and runs its hook: $result"
+  pass "an API key creates a record through MCP"
+fi
+
 docker exec "$name" sh -c 'echo keep > /pb/pb_data/.smoke'
 docker rm -f "$name" >/dev/null
 docker run -d --name "$name" -p 127.0.0.1::8080 -v "$volume:/pb/pb_data" "${mounts[@]}" "$image" >/dev/null
@@ -96,7 +123,7 @@ pass "data survives a new container"
 docker rm -f "$name" >/dev/null
 
 # An invalid config must stop startup within 30 seconds, with a non-zero exit code.
-sed 's/^version: 1$/version: 1\nunknownKey: true/' "$root/examples/basic/mcp.yaml" >"$work/bad.yaml"
+sed 's/^version: 1$/version: 1\nunknownKey: true/' "$config" >"$work/bad.yaml"
 chmod 755 "$work"
 chmod 644 "$work/bad.yaml"
 docker run -d --name "$name" -v "$work/bad.yaml:/pb/mcp.yaml:ro" "${mounts[@]:2}" "$image" >/dev/null
@@ -106,4 +133,4 @@ logs=$(docker logs "$name" 2>&1)
 grep -q unknownKey <<<"$logs" || fail "the error names the bad key"
 pass "an invalid config stops startup and names the bad key"
 
-echo "All smoke tests passed for $image"
+echo "All smoke tests passed for $image with examples/$example"

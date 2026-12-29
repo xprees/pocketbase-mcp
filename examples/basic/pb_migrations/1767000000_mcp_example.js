@@ -1,29 +1,15 @@
 /// <reference path="../pb_data/types.d.ts" />
 migrate((app) => {
-  // Only superusers can manage these accounts, because every rule is null.
-  // Production: turn on MFA as well. It needs a second sign-in method and SMTP.
-  app.save(new Collection({
-    type: "auth",
-    name: "mcp_admins",
-    listRule: null,
-    viewRule: null,
-    createRule: null,
-    updateRule: null,
-    deleteRule: null,
-    manageRule: null,
-    passwordAuth: { enabled: true, identityFields: ["email"] },
-  }))
-
   const own = "author = @request.auth.id && @request.auth.collectionName = 'users'"
-  const admin = "@request.auth.collectionName = 'mcp_admins'"
 
+  // The admins profile uses superusers, who skip these rules.
   app.save(new Collection({
     type: "base",
     name: "posts",
-    listRule: `(${own}) || ${admin}`,
-    viewRule: `(${own}) || ${admin}`,
-    createRule: admin,
-    updateRule: `(${own}) || ${admin}`,
+    listRule: own,
+    viewRule: own,
+    createRule: null,
+    updateRule: own,
     deleteRule: null,
     fields: [
       { type: "text", name: "title", required: true, max: 200 },
@@ -46,7 +32,7 @@ migrate((app) => {
     viewQuery: "SELECT p.author AS id, p.author AS author, COUNT(p.id) AS total FROM posts p GROUP BY p.author",
   }))
 }, (app) => {
-  for (const name of ["author_totals", "posts", "mcp_admins"]) {
+  for (const name of ["author_totals", "posts"]) {
     app.delete(app.findCollectionByNameOrId(name))
   }
 })

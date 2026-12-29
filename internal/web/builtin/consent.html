@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en">
+<head>
+<title>Allow access?</title>
+{{template "head" .}}
+</head>
+<body>
+<main>
+  <h1>Allow {{.ClientName}} to use your account?</h1>
+  <dl>
+    <dt>App from</dt><dd>{{.ClientHost}}</dd>
+    <dt>Returns you to</dt><dd>{{.RedirectHost}}</dd>
+    <dt>Access to</dt><dd>{{.Profile}}: {{range $i, $s := .Scopes}}{{if $i}}, {{end}}{{$s}}{{end}}</dd>
+  </dl>
+  {{template "signin-form" .}}
+</main>
+</body>
+</html>
