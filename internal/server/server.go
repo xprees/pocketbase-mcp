@@ -25,6 +25,7 @@ import (
 	"github.com/xprees/pocketbase-mcp/internal/apikeys"
 	"github.com/xprees/pocketbase-mcp/internal/auth"
 	"github.com/xprees/pocketbase-mcp/internal/config"
+	"github.com/xprees/pocketbase-mcp/internal/connections"
 	"github.com/xprees/pocketbase-mcp/internal/dispatch"
 	"github.com/xprees/pocketbase-mcp/internal/oauth"
 	"github.com/xprees/pocketbase-mcp/internal/oauth/oidc"
@@ -38,13 +39,14 @@ const metadataPrefix = "/.well-known/oauth-protected-resource"
 // ConfigPath returns where mcp.yaml is by default: next to pb_data.
 func ConfigPath(app core.App) string { return filepath.Join(app.DataDir(), "..", "mcp.yaml") }
 
-// Load reads the config. It does not look at the database yet.
+// Load reads the config. MCP_PUBLIC_URL replaces publicUrl, so that one image can
+// run on staging and in production. It does not look at the database yet.
 func Load(path string, schema []byte) (*config.Config, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("the MCP server needs a config file: %w", err)
 	}
-	cfg, err := config.Parse(raw, schema)
+	cfg, err := config.Parse(raw, schema, os.Getenv("MCP_PUBLIC_URL"))
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", filepath.Base(path), err)
 	}
@@ -61,15 +63,26 @@ type server struct {
 
 // Serve mounts the MCP server and then lets PocketBase start. It must run in
 // the OnServe hook, because by then the migrations are done.
-func Serve(e *core.ServeEvent, cfg *config.Config) error {
+func Serve(e *core.ServeEvent, cfg *config.Config) error { return serve(e, cfg, nil) }
+
+// serve takes the HTTP client that fetches client documents. nil is the real one.
+func serve(e *core.ServeEvent, cfg *config.Config, client *http.Client) error {
 	if err := cfg.Check(e.App); err != nil {
 		return fmt.Errorf("mcp.yaml: %w", err)
 	}
 	s := &server{app: e.App, cfg: cfg, keys: apikeys.New(e.App, cfg), dispatcher: dispatch.New(e.App)}
-	if err := s.mountOAuth(e); err != nil {
+	ui, err := web.New(web.DefaultDir(s.app), s.app.IsDev())
+	if err != nil {
+		return err
+	}
+	if err := ui.Mount(e.Router, s.connectionPages()); err != nil {
+		return err
+	}
+	if err := s.mountOAuth(e, ui, client); err != nil {
 		return err
 	}
 	s.keys.Mount(e.Router)
+	connections.New(e.App, cfg, s.keys, s.oauth).Mount(e.Router)
 	for _, p := range cfg.Sorted() {
 		if err := s.mountProfile(e, p); err != nil {
 			return err
@@ -82,8 +95,19 @@ func Serve(e *core.ServeEvent, cfg *config.Config) error {
 	return nil
 }
 
-func (s *server) mountOAuth(e *core.ServeEvent) error {
-	cfg := oauth.Config{App: s.app, Issuer: s.cfg.PublicURL}
+func (s *server) connectionPages() []web.ConnectionsPage {
+	var pages []web.ConnectionsPage
+	for _, p := range s.cfg.Sorted() {
+		pages = append(pages, web.ConnectionsPage{
+			Profile: p.Name, AuthCollection: p.AuthCollection, Endpoint: s.cfg.Resource(p), Scopes: p.Scopes(),
+			CreateKeys: p.Auth.APIKeys && slices.Contains(p.Auth.APIKeyCreators, config.CreatorSelf), MaxDays: p.Auth.APIKeyMaxDays,
+		})
+	}
+	return pages
+}
+
+func (s *server) mountOAuth(e *core.ServeEvent, ui oauth.UI, client *http.Client) error {
+	cfg := oauth.Config{App: s.app, Issuer: s.cfg.PublicURL, UI: ui, HTTPClient: client}
 	for _, p := range s.cfg.Sorted() {
 		if p.Auth.CIMD {
 			cfg.Profiles = append(cfg.Profiles, oauth.Profile{
@@ -94,14 +118,7 @@ func (s *server) mountOAuth(e *core.ServeEvent) error {
 	if len(cfg.Profiles) == 0 {
 		return nil
 	}
-	ui, err := web.New(web.DefaultDir(s.app), s.app.IsDev())
-	if err != nil {
-		return err
-	}
-	if err := ui.Mount(e.Router); err != nil {
-		return err
-	}
-	cfg.UI = ui
+	var err error
 	if s.oauth, err = oidc.New(cfg); err != nil {
 		return err
 	}

@@ -8,8 +8,8 @@ import (
 	"ganigeorgiev.com/pocketbase/pocketbase/apis"
 	"ganigeorgiev.com/pocketbase/pocketbase/core"
 	"ganigeorgiev.com/pocketbase/pocketbase/tools/router"
-	"ganigeorgiev.com/pocketbase/pocketbase/tools/security"
 
+	"github.com/xprees/pocketbase-mcp/internal/auth"
 	"github.com/xprees/pocketbase-mcp/internal/config"
 )
 
@@ -25,8 +25,7 @@ type createBody struct {
 // sign-ins: PocketBase does not know our keys and tokens.
 func (k *Keys) Mount(r *router.Router[*core.RequestEvent]) {
 	r.POST("/api/mcp/keys", func(e *core.RequestEvent) error {
-		// A token made for limited use must not turn into a longer-lived key.
-		if !refreshable(e.Request) {
+		if !auth.FromSignIn(bearer(e.Request)) {
 			return e.ForbiddenError("Sign in again to create an API key.", nil)
 		}
 		var body createBody
@@ -78,15 +77,11 @@ func apiError(e *core.RequestEvent, err error) error {
 	return e.InternalServerError("", err)
 }
 
-// refreshable reports whether the request carries a token from a real sign-in,
-// and not, for example, one from PocketBase's impersonate endpoint.
-// PocketBase has already checked the signature.
-func refreshable(r *http.Request) bool {
+// bearer returns the token of a request like PocketBase reads it.
+func bearer(r *http.Request) string {
 	token := r.Header.Get("Authorization")
 	if len(token) > 7 && strings.EqualFold(token[:7], "Bearer ") {
-		token = token[7:]
+		return token[7:]
 	}
-	claims, err := security.ParseUnverifiedJWT(token)
-	ok, _ := claims[core.TokenClaimRefreshable].(bool)
-	return err == nil && ok
+	return token
 }

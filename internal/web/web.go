@@ -1,8 +1,5 @@
-// Package web renders the pages that people see during sign-in. A project can
-// restyle or replace them with files in its mcp_ui directory.
-//
-// The sign-in form supports only passwords for now. Email codes, MFA and
-// social sign-in follow in Phase 2 of PLAN.md.
+// Package web renders the pages for signing in and for managing connections. A
+// project can restyle or replace them with files in its mcp_ui directory.
 package web
 
 import (
@@ -33,6 +30,8 @@ const (
 	AssetsPath = "/api/mcp/ui/"
 	// PreviewPath shows the pages with sample data, only with --dev.
 	PreviewPath = "/api/mcp/ui-preview/"
+	// AppsPath is where people manage what is connected to their account.
+	AppsPath = "/api/mcp/apps"
 )
 
 //go:embed builtin
@@ -90,8 +89,8 @@ func (u *UI) load() (*pageSet, error) {
 			continue
 		}
 		// A wrong name would otherwise be ignored without a word.
-		if name != "theme.css" && name != "consent.html" && name != "error.html" {
-			return nil, fmt.Errorf("%s: unknown file %q, expected theme.css, consent.html, error.html or assets/", DirName, name)
+		if name != "theme.css" && name != "consent.html" && name != "connections.html" && name != "error.html" {
+			return nil, fmt.Errorf("%s: unknown file %q, expected theme.css, consent.html, connections.html, error.html or assets/", DirName, name)
 		}
 		raw, err := os.ReadFile(filepath.Join(u.dir, name))
 		if err != nil {
@@ -118,6 +117,29 @@ var sample = oauth.ConsentRequest{
 	Problem:     "A sample problem.",
 }
 
+// ConnectionsPage describes the page of one profile.
+type ConnectionsPage struct {
+	Profile        string
+	AuthCollection string
+	Endpoint       string // address of the MCP endpoint
+	Scopes         []string
+	CreateKeys     bool // accounts may create their own API keys
+	MaxDays        int  // longest lifetime of a key
+}
+
+var samplePage = ConnectionsPage{
+	Profile: "users", AuthCollection: "users", Endpoint: "https://sample-server.example.com/mcp",
+	Scopes: []string{"posts:read", "posts:write"}, CreateKeys: true, MaxDays: 30,
+}
+
+// data is a public contract too, like consentData.
+func (p ConnectionsPage) data() map[string]any {
+	return map[string]any{
+		"Profile": p.Profile, "AuthCollection": p.AuthCollection, "Endpoint": p.Endpoint, "Scopes": p.Scopes,
+		"CreateKeys": p.CreateKeys, "MaxDays": p.MaxDays, "Problem": "",
+	}
+}
+
 // check renders each page with sample data.
 func (s *pageSet) check() error {
 	page, err := s.execute("consent.html", consentData(sample))
@@ -135,6 +157,17 @@ func (s *pageSet) check() error {
 			return fmt.Errorf("%s/consent.html must show %s", DirName, what)
 		}
 	}
+	if page, err = s.execute("connections.html", samplePage.data()); err != nil {
+		return fmt.Errorf("%s/connections.html: %w", DirName, err)
+	}
+	for what, want := range map[string]string{
+		`{{template "head" .}}`:        "--mcp-accent",
+		`{{template "connections" .}}`: `id="mcp-connections"`,
+	} {
+		if !bytes.Contains(page, []byte(want)) {
+			return fmt.Errorf("%s/connections.html must show %s", DirName, what)
+		}
+	}
 	if _, err := s.execute("error.html", map[string]any{"Message": "sample"}); err != nil {
 		return fmt.Errorf("%s/error.html: %w", DirName, err)
 	}
@@ -143,6 +176,9 @@ func (s *pageSet) check() error {
 
 func (s *pageSet) execute(page string, data map[string]any) ([]byte, error) {
 	data["BaseCSS"], data["ThemeCSS"] = s.baseCSS, s.themeCSS
+	if data["Sample"] == nil {
+		data["Sample"] = false
+	}
 	if data["Nonce"] == nil {
 		data["Nonce"] = "sample"
 	}
@@ -178,8 +214,19 @@ func (u *UI) Error(w http.ResponseWriter, _ *http.Request, status int, message s
 	return u.render(w, status, "error.html", "", map[string]any{"Message": message})
 }
 
-// Mount serves the project's assets, and the preview when dev is on.
-func (u *UI) Mount(r *router.Router[*core.RequestEvent]) error {
+// Mount serves the connections pages, the project's assets, and the preview when
+// dev is on.
+func (u *UI) Mount(r *router.Router[*core.RequestEvent], pages []ConnectionsPage) error {
+	for _, p := range pages {
+		r.GET(AppsPath+"/"+p.Profile, func(e *core.RequestEvent) error {
+			return u.render(e.Response, http.StatusOK, "connections.html", "", p.data())
+		})
+	}
+	if len(pages) == 1 {
+		r.GET(AppsPath, func(e *core.RequestEvent) error {
+			return e.Redirect(http.StatusFound, AppsPath+"/"+pages[0].Profile)
+		})
+	}
 	root, err := os.OpenRoot(filepath.Join(u.dir, "assets"))
 	if err == nil {
 		r.GET(AssetsPath+"{path...}", apis.Static(root.FS(), false))
@@ -187,7 +234,16 @@ func (u *UI) Mount(r *router.Router[*core.RequestEvent]) error {
 		return err
 	}
 	if u.dev {
-		r.GET(PreviewPath+"consent", func(e *core.RequestEvent) error { return u.Consent(e.Response, e.Request, sample) })
+		r.GET(PreviewPath+"consent", func(e *core.RequestEvent) error {
+			data := consentData(sample)
+			data["Sample"] = true
+			return u.render(e.Response, http.StatusOK, "consent.html", formTarget(sample.RedirectURI), data)
+		})
+		r.GET(PreviewPath+"connections", func(e *core.RequestEvent) error {
+			data := samplePage.data()
+			data["Sample"] = true
+			return u.render(e.Response, http.StatusOK, "connections.html", "", data)
+		})
 		r.GET(PreviewPath+"error", func(e *core.RequestEvent) error {
 			return u.Error(e.Response, e.Request, http.StatusOK, "invalid redirect_uri")
 		})

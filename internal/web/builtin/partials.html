@@ -4,61 +4,372 @@
 {{.ThemeCSS}}</style>{{end}}
 
 {{define "signin-form"}}<form id="mcp-signin" method="post" action="{{.Action}}">
-  <p id="mcp-problem" class="mcp-problem" role="alert">{{.Problem}}</p>
-  <!-- The sign-in fields have no name, so they are never sent with the form. -->
-  <label for="mcp-identity">Email</label>
-  <input id="mcp-identity" autocomplete="username" autocapitalize="none" required>
-  <label for="mcp-password">Password</label>
-  <input id="mcp-password" type="password" autocomplete="current-password" required>
+  {{template "signin-fields" .}}
   <input id="mcp-token" type="hidden" name="token">
   <div class="mcp-actions">
     <button class="mcp-deny" name="decision" value="deny" formnovalidate>Cancel</button>
-    <button class="mcp-approve" id="mcp-approve" type="button">Allow</button>
+    <button class="mcp-approve" id="mcp-submit" type="button">Allow</button>
   </div>
+  <div id="mcp-providers" class="mcp-providers"></div>
 </form>
+{{template "signin-script" .}}
 <script nonce="{{.Nonce}}">
-(() => {
-  const $ = (id) => document.getElementById("mcp-" + id);
-  const form = $("signin"), approve = $("approve"), problem = $("problem");
-  const identity = $("identity"), password = $("password");
+mcpSignIn({
+  collection: {{.AuthCollection}}, verb: "Allow", sample: {{.Sample}},
+  done(token) {
+    const form = document.getElementById("mcp-signin");
+    document.getElementById("mcp-token").value = token;
+    const decision = document.createElement("input");
+    decision.type = "hidden";
+    decision.name = "decision";
+    decision.value = "approve";
+    form.append(decision);
+    form.submit();
+  },
+});
+</script>{{end}}
 
-  async function allow() {
-    if (approve.disabled || !form.reportValidity()) return;
-    approve.disabled = true;
-    problem.textContent = "";
+{{define "signin-fields"}}<p id="mcp-problem" class="mcp-problem" role="alert">{{.Problem}}</p>
+  <p id="mcp-status" class="mcp-status" role="status"></p>
+  <!-- These fields have no name, so they are never sent with the form. -->
+  <div id="mcp-identity-row">
+    <label for="mcp-identity" id="mcp-identity-label">Email</label>
+    <input id="mcp-identity" autocomplete="username" autocapitalize="none" spellcheck="false" required>
+  </div>
+  <div id="mcp-password-row">
+    <label for="mcp-password">Password</label>
+    <input id="mcp-password" type="password" autocomplete="current-password" required>
+  </div>
+  <div id="mcp-code-row" hidden>
+    <label for="mcp-code">Code from the email</label>
+    <input id="mcp-code" inputmode="numeric" autocomplete="one-time-code" required>
+  </div>
+  <button id="mcp-switch" class="mcp-link" type="button" hidden></button>
+  <button id="mcp-restart" class="mcp-link" type="button" hidden>Start again</button>{{end}}
+
+{{define "signin-script"}}<script nonce="{{.Nonce}}">
+// Signs in with any method that the collection allows, in one or two steps, and
+// calls done(token). verb is the text on the buttons.
+function mcpSignIn({ collection, verb, sample, done }) {
+  const $ = (id) => document.getElementById("mcp-" + id);
+  const form = $("signin"), api = "/api/collections/" + encodeURIComponent(collection);
+  let methods, mode, mfaId, used, otpId, busy = false, attempt = 0;
+
+  async function request(path, body) {
+    const res = await fetch(path, body && {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+    });
+    return { status: res.status, data: await res.json().catch(() => ({})) };
+  }
+
+  function render() {
+    const can = {
+      password: methods.password.enabled && used !== "password",
+      email: methods.otp.enabled && used !== "otp",
+    };
+    const providers = methods.oauth2.enabled && used !== "oauth2" ? methods.oauth2.providers : [];
+    if (mode !== "code" && !can[mode]) mode = can.password ? "password" : can.email ? "email" : "";
+    const names = methods.password.identityFields.filter((f) => f !== "email");
+    $("identity-label").textContent = mode === "password" && names.length
+      ? (methods.password.identityFields.includes("email") ? "Email or " : "") + names.join(" or ") : "Email";
+    $("identity-row").hidden = mode !== "password" && mode !== "email";
+    $("password-row").hidden = mode !== "password";
+    $("code-row").hidden = mode !== "code";
+    for (const id of ["identity", "password", "code"]) $(id).disabled = $(id + "-row").hidden;
+    $("submit").hidden = !mode;
+    $("submit").textContent = mode === "email" ? "Send code" : verb;
+    $("switch").hidden = !(can.password && can.email) || mode === "code";
+    $("switch").textContent = mode === "password" ? "Email me a code instead" : "Use my password instead";
+    $("restart").hidden = mode !== "code" && !mfaId;
+    $("providers").replaceChildren(...providers.map((p) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.textContent = verb + " with " + p.displayName;
+      b.addEventListener("click", () => social(p.name));
+      return b;
+    }));
+    if (!mode && !providers.length) $("problem").textContent = "This account type has no sign-in method that works here.";
+  }
+
+  // A step ends with a token, with a request for a second step, or with an error.
+  function finish(method, { status, data }, wrong) {
+    if (data.token) return done(data.token);
+    if (data.mfaId) {
+      mfaId = data.mfaId;
+      used = method;
+      mode = "";
+      render();
+      $("status").textContent = "One more step: confirm that it is you in a second way.";
+      $("password").value = $("code").value = "";
+      return;
+    }
+    $("problem").textContent = status === 429 ? "Too many attempts. Wait a few minutes and try again."
+      : status === 403 ? "This account may not sign in here."
+      : status >= 500 ? "Something went wrong on the server. Try again." : wrong;
+  }
+
+  async function run(step) {
+    if (busy || !methods) return;
+    busy = $("submit").disabled = true;
+    $("problem").textContent = "";
     try {
-      const res = await fetch("/api/collections/" + encodeURIComponent({{.AuthCollection}}) + "/auth-with-password", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ identity: identity.value, password: password.value }),
-      });
-      const data = await res.json();
-      if (!data.token) {
-        problem.textContent = data.mfaId
-          ? "This account needs a second sign-in step, which this page does not support yet."
-          : "Wrong email or password.";
-        return;
-      }
-      $("token").value = data.token;
-      const decision = document.createElement("input");
-      decision.type = "hidden";
-      decision.name = "decision";
-      decision.value = "approve";
-      form.append(decision);
-      form.submit();
+      await step();
     } catch {
-      problem.textContent = "The server could not be reached. Try again.";
+      $("problem").textContent = "The server could not be reached. Try again.";
     } finally {
-      approve.disabled = false;
+      busy = $("submit").disabled = false;
     }
   }
 
-  // Enter must not press the first button, which is Cancel.
-  const onEnter = (field, action) => field.addEventListener("keydown", (e) => {
-    if (e.key === "Enter") { e.preventDefault(); action(); }
+  const steps = {
+    async password() {
+      finish("password", await request(api + "/auth-with-password",
+        { identity: $("identity").value, password: $("password").value, mfaId }), "Wrong sign-in details.");
+    },
+    async email() {
+      const { status, data } = await request(api + "/request-otp", { email: $("identity").value });
+      if (!data.otpId) return finish("otp", { status, data }, "Enter a valid email address.");
+      otpId = data.otpId;
+      mode = "code";
+      render();
+      // The server does not say whether the account exists, so neither do we.
+      $("status").textContent = "If this address has an account, a code is on its way to it.";
+      $("code").focus();
+    },
+    async code() {
+      finish("otp", await request(api + "/auth-with-otp",
+        { otpId, password: $("code").value.trim(), mfaId }), "This code is wrong or has expired.");
+    },
+  };
+  const submit = () => {
+    if (sample || !mode || !form.reportValidity()) return;
+    attempt++; // an open social window no longer counts
+    run(steps[mode]);
+  };
+
+  // The provider sends the browser to PocketBase, which passes the code to this
+  // page over the realtime connection. Nothing depends on the new window: some
+  // providers cut its link to this page.
+  async function social(name) {
+    if (sample || busy) return;
+    const mine = ++attempt, current = () => mine === attempt;
+    const popup = window.open("about:blank", "_blank", "popup,width=520,height=720");
+    if (!popup) {
+      $("problem").textContent = "Your browser blocked the sign-in window. Allow pop-ups for this page and try again.";
+      return;
+    }
+    popup.opener = null;
+    $("problem").textContent = "";
+    $("status").textContent = "Finish signing in in the other window.";
+    const events = new EventSource("/api/realtime");
+    try {
+      const next = (type) => new Promise((ok, fail) => {
+        events.addEventListener(type, (e) => ok(JSON.parse(e.data)), { once: true });
+        events.addEventListener("error", fail, { once: true });
+      });
+      const { clientId } = await next("PB_CONNECT");
+      const answer = next("@oauth2");
+      answer.catch(() => {});
+      await request("/api/realtime", { clientId, subscriptions: ["@oauth2"] });
+      // Fresh values, because a PKCE verifier is for one attempt.
+      const provider = (await request(api + "/auth-methods")).data.oauth2.providers.find((p) => p.name === name);
+      const url = new URL(provider.authURL), redirectURL = location.origin + "/api/oauth2-redirect";
+      url.searchParams.set("state", clientId);
+      url.searchParams.set("redirect_uri", redirectURL);
+      popup.location.replace(url);
+      const { state, code, error } = await answer;
+      if (!current()) return;
+      $("status").textContent = "";
+      if (error || !code || state !== clientId) {
+        $("problem").textContent = "The sign-in was cancelled or refused.";
+        return;
+      }
+      await run(async () => finish("oauth2", await request(api + "/auth-with-oauth2",
+        { provider: name, code, codeVerifier: provider.codeVerifier, redirectURL, mfaId }), "This sign-in was not accepted."));
+    } catch {
+      if (current()) {
+        $("status").textContent = "";
+        $("problem").textContent = "The sign-in window lost its connection. Try again.";
+      }
+    } finally {
+      events.close();
+      popup.close();
+    }
+  }
+
+  async function start() {
+    attempt++;
+    mfaId = used = otpId = undefined;
+    mode = "password";
+    $("status").textContent = $("password").value = $("code").value = "";
+    try {
+      methods = sample ? {
+        password: { enabled: true, identityFields: ["email"] }, otp: { enabled: true },
+        oauth2: { enabled: true, providers: [{ name: "sample", displayName: "Sample provider" }] },
+      } : (await request(api + "/auth-methods")).data;
+      render();
+    } catch {
+      $("problem").textContent = "The server could not be reached. Reload this page.";
+    }
+  }
+
+  $("switch").addEventListener("click", () => {
+    mode = mode === "password" ? "email" : "password";
+    $("problem").textContent = "";
+    render();
+    $("identity").focus();
   });
-  onEnter(identity, () => password.focus());
-  onEnter(password, allow);
-  approve.addEventListener("click", allow);
+  $("restart").addEventListener("click", () => { $("problem").textContent = ""; start(); });
+  $("submit").addEventListener("click", submit);
+  // Enter must not press the first button, which can be Cancel.
+  form.addEventListener("keydown", (e) => {
+    if (e.key !== "Enter" || e.target.tagName !== "INPUT") return;
+    e.preventDefault();
+    if (e.target === $("identity") && mode === "password") $("password").focus();
+    else submit();
+  });
+  start();
+}
+</script>{{end}}
+
+{{define "connections"}}<div id="mcp-connections">
+<form id="mcp-signin">
+  {{template "signin-fields" .}}
+  <div class="mcp-actions"><button class="mcp-approve" id="mcp-submit" type="button">Sign in</button></div>
+  <div id="mcp-providers" class="mcp-providers"></div>
+</form>
+<div id="mcp-manage" hidden>
+  <p id="mcp-list-problem" class="mcp-problem" role="alert"></p>
+  <p id="mcp-empty" class="mcp-status" hidden>Nothing is connected to your account.</p>
+  <ul id="mcp-list" class="mcp-list"></ul>
+  {{if .CreateKeys}}<form id="mcp-new-key">
+    <h2>Create an API key</h2>
+    <p class="mcp-status">For apps that cannot sign in by themselves. Anyone who has the key can use your account through it.</p>
+    <label for="mcp-key-name">Name</label>
+    <input id="mcp-key-name" maxlength="50" autocomplete="off" placeholder="What it is for" required>
+    <label for="mcp-key-days">Days until it stops working, at most {{.MaxDays}}</label>
+    <input id="mcp-key-days" type="number" min="1" max="{{.MaxDays}}" value="{{.MaxDays}}" required>
+    <fieldset>
+      <legend>Access</legend>
+      {{range .Scopes}}<label class="mcp-check"><input type="checkbox" value="{{.}}" checked> {{.}}</label>
+      {{end}}
+    </fieldset>
+    <div class="mcp-actions"><button class="mcp-approve">Create key</button></div>
+  </form>
+  <div id="mcp-key-result" role="status" hidden>
+    <h2>Your new key</h2>
+    <p>Copy it now. It is not shown again.</p>
+    <input id="mcp-key-value" readonly aria-label="API key">
+    <div class="mcp-actions"><button id="mcp-key-copy" type="button">Copy</button></div>
+  </div>{{end}}
+</div>
+</div>
+{{template "signin-script" .}}
+<script nonce="{{.Nonce}}">
+(() => {
+  const $ = (id) => document.getElementById("mcp-" + id);
+  const sample = {{.Sample}}, problem = $("list-problem");
+  let token = ""; // only in memory, so leaving the page signs out
+
+  async function call(method, path, body) {
+    const res = await fetch("/api/mcp/" + path, {
+      method, headers: { Authorization: token, "Content-Type": "application/json" }, body: body && JSON.stringify(body),
+    });
+    const data = res.status === 204 ? {} : await res.json().catch(() => ({}));
+    if (res.status === 401) {
+      location.reload();
+      throw new Error("Sign in again.");
+    }
+    if (!res.ok) throw new Error(data.message || "Something went wrong. Try again.");
+    return data;
+  }
+  const attempt = async (step) => {
+    problem.textContent = "";
+    try {
+      await step();
+    } catch (e) {
+      problem.textContent = e instanceof TypeError ? "The server could not be reached. Try again." : e.message;
+      problem.scrollIntoView({ block: "nearest" });
+    }
+  };
+
+  const el = (tag, text, className) => {
+    const x = document.createElement(tag);
+    x.textContent = text;
+    if (className) x.className = className;
+    return x;
+  };
+  const date = (s) => new Date(s).toLocaleDateString(undefined, { dateStyle: "medium" });
+
+  function show(items) {
+    $("empty").hidden = items.length > 0;
+    $("list").replaceChildren(...items.map((c) => {
+      const li = el("li", ""), info = el("div", ""), isKey = c.type === "key";
+      let from = c.prefix + "…";
+      if (!isKey) {
+        try { from = new URL(c.clientId).host; } catch { from = c.clientId; }
+      }
+      info.append(
+        el("strong", c.name),
+        el("span", (isKey ? "API key " : "App from ") + from),
+        el("span", c.scopes.join(", ")),
+        el("span", (c.lastUsed ? "Last used " + date(c.lastUsed) : "Never used")
+          + (isKey ? ", works until " : ", ends if unused until ") + date(c.expiresAt)),
+      );
+      const end = el("button", isKey ? "Revoke" : "Disconnect");
+      end.type = "button";
+      end.setAttribute("aria-label", end.textContent + " " + c.name);
+      end.addEventListener("click", () => attempt(async () => {
+        if (sample || !confirm(end.textContent + " “" + c.name + "”? It loses access at once.")) return;
+        await call("DELETE", "connections/" + encodeURIComponent(c.id));
+        await load();
+      }));
+      li.append(info, end);
+      return li;
+    }));
+  }
+  async function load() {
+    const { items } = await call("GET", "connections");
+    show(items);
+    $("signin").hidden = true;
+    $("manage").hidden = false;
+  }
+
+  const newKey = $("new-key");
+  newKey?.addEventListener("submit", (e) => {
+    e.preventDefault();
+    if (sample) return;
+    attempt(async () => {
+      const scopes = [...newKey.querySelectorAll("[type=checkbox]:checked")].map((x) => x.value);
+      // The server reads an empty list as all scopes.
+      if (!scopes.length) throw new Error("Choose at least one kind of access.");
+      const made = await call("POST", "keys", { name: $("key-name").value, days: $("key-days").valueAsNumber, scopes });
+      $("key-value").value = made.key;
+      $("key-result").hidden = false;
+      $("key-copy").textContent = "Copy";
+      $("key-value").select();
+      $("key-name").value = "";
+      await load();
+    });
+  });
+  $("key-copy")?.addEventListener("click", async () => {
+    $("key-value").select();
+    try {
+      await navigator.clipboard.writeText($("key-value").value);
+      $("key-copy").textContent = "Copied";
+    } catch {
+      $("key-copy").textContent = "Press Ctrl+C or Cmd+C to copy";
+    }
+  });
+
+  if (sample) {
+    const day = (n) => new Date(Date.now() + n * 864e5).toISOString();
+    show([
+      { type: "app", name: "Sample App", clientId: "https://sample-app.example.com/client.json", scopes: ["posts:read", "posts:write"], lastUsed: day(0), expiresAt: day(30) },
+      { type: "key", name: "Laptop", prefix: "pbmcp_AbCd", scopes: ["posts:read"], expiresAt: day(7) },
+    ]);
+    $("manage").hidden = false;
+  }
+  mcpSignIn({ collection: {{.AuthCollection}}, verb: "Sign in", sample, done(t) { token = t; attempt(load); } });
 })();
 </script>{{end}}

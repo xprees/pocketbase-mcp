@@ -206,7 +206,7 @@ func (e *Env) decide(decision string, account *core.Record) answer {
 	e.t.Helper()
 	form := url.Values{oauth.FieldDecision: {decision}}
 	if account != nil {
-		token, err := account.NewStaticAuthToken(time.Minute)
+		token, err := account.NewAuthToken()
 		ok(e.t, err)
 		form.Set(oauth.FieldToken, token)
 	}
@@ -360,6 +360,12 @@ func Run(t *testing.T, create New) {
 		e.authorize(users, nil)
 		a := e.decide(oauth.DecisionApprove, nil)
 		check(t, a.body == "consent page", "approved without an account: %+v", a)
+		static, err := e.User.NewStaticAuthToken(time.Minute) // as from the impersonate endpoint
+		ok(t, err)
+		a = e.read(e.client.PostForm(e.URL+strings.TrimPrefix(e.ui.last.Action, e.Config.Issuer), url.Values{
+			oauth.FieldDecision: {oauth.DecisionApprove}, oauth.FieldToken: {static},
+		}))
+		check(t, a.location.Query().Get("code") == "" && e.ui.last.Problem != "", "a token that is not from a sign-in was accepted: %+v", a)
 		a = e.decide("", e.User)
 		check(t, a.body == "consent page", "approved without a decision: %+v", a)
 		// An app must not be able to approve another app.
@@ -597,6 +603,11 @@ func Run(t *testing.T, create New) {
 		}
 		g := grants[0]
 		check(t, g.Profile == "users" && g.ClientName == "Test App" && g.ClientID == clientID && fmt.Sprint(g.Scopes) == "[posts:read]" && !g.Created.IsZero(), "grant: %+v", g)
+
+		check(t, g.Account == e.User.Id && g.Collection == e.User.Collection().Id && !g.LastUsed.IsZero(), "grant: %+v", g)
+		all, err := e.Server.ListAllGrants(ctx)
+		ok(t, err)
+		check(t, len(all) == 2, "all grants: %+v", all)
 
 		ok(t, e.Server.RevokeGrant(ctx, g.ID))
 		check(t, !e.valid(access), "the access token still works")

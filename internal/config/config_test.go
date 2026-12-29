@@ -39,7 +39,7 @@ func schema(t *testing.T) []byte {
 }
 
 func TestValid(t *testing.T) {
-	c, err := config.Parse([]byte(valid), schema(t))
+	c, err := config.Parse([]byte(valid), schema(t), "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -55,12 +55,22 @@ func TestValid(t *testing.T) {
 	}
 }
 
+func TestPublicURLFromTheEnvironment(t *testing.T) {
+	c, err := config.Parse([]byte(valid), schema(t), "https://staging.example.com")
+	if err != nil || c.PublicURL != "https://staging.example.com" {
+		t.Errorf("got %v, %v", c, err)
+	}
+	if _, err := config.Parse([]byte(valid), schema(t), "http://staging.example.com/"); err == nil {
+		t.Error("the replacement is not checked")
+	}
+}
+
 func TestExamplesParse(t *testing.T) {
 	raw, err := os.ReadFile("../../examples/minimal/mcp.yaml")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := config.Parse(raw, schema(t)); err != nil {
+	if _, err := config.Parse(raw, schema(t), ""); err != nil {
 		t.Error(err)
 	}
 }
@@ -85,7 +95,7 @@ func TestInvalid(t *testing.T) {
 		}
 	}
 	load := func(text string) error {
-		c, err := config.Parse([]byte(text), schema(t))
+		c, err := config.Parse([]byte(text), schema(t), "")
 		if err != nil {
 			return err
 		}

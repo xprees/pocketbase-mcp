@@ -97,6 +97,10 @@ curl -fsS "$base/.well-known/oauth-authorization-server" \
   || fail "CIMD is advertised and DCR is not"
 pass "CIMD is advertised and DCR is not"
 
+profile=$(sed -n '/^profiles:/,$ s/^  \([a-z][a-z0-9_-]*\): *$/\1/p' "$config" | head -n 1)
+curl -fsS "$base/api/mcp/apps/$profile" | grep -q 'id="mcp-connections"' || fail "the connected-apps page is served"
+pass "the connected-apps page is served"
+
 if [[ "$example" == "minimal" ]]; then
   # A real key, from the command line to a record.
   curl -fsS -o /dev/null "$base/api/collections/users/records" -H 'Content-Type: application/json' \

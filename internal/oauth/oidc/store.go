@@ -340,11 +340,15 @@ func (s store) GrantByRefreshToken(_ context.Context, token string) (*goidc.Gran
 	return nil, goidc.ErrNotFound
 }
 
-// grantsOf returns the working grants of an account, newest first.
+// grantsOf returns the working grants of an account, newest first. nil means
+// every account.
 func (s store) grantsOf(account *core.Record) ([]*core.Record, error) {
-	rows, err := s.app.FindRecordsByFilter(migrations.OAuthGrants,
-		"collectionRef = {:c} && recordRef = {:r} && redeemed = true && expires > {:now}", "-created", 0, 0,
-		dbx.Params{"c": account.Collection().Id, "r": account.Id, "now": time.Now().Unix()})
+	filter, params := "redeemed = true && expires > {:now}", dbx.Params{"now": time.Now().Unix()}
+	if account != nil {
+		filter += " && collectionRef = {:c} && recordRef = {:r}"
+		params["c"], params["r"] = account.Collection().Id, account.Id
+	}
+	rows, err := s.app.FindRecordsByFilter(migrations.OAuthGrants, filter, "-created", 0, 0, params)
 	if err != nil {
 		return nil, err
 	}

@@ -52,15 +52,17 @@ func New(app core.App, cfg *config.Config) *Keys { return &Keys{app: app, cfg: c
 
 // Key describes a key without its secret.
 type Key struct {
-	ID        string    `json:"id"`
-	Name      string    `json:"name"`
-	Prefix    string    `json:"prefix"`
-	Profile   string    `json:"profile"`
-	Scopes    []string  `json:"scopes"`
-	CreatedBy string    `json:"createdBy"`
-	Created   time.Time `json:"created"`
-	ExpiresAt time.Time `json:"expiresAt"`
-	LastUsed  time.Time `json:"lastUsed,omitzero"`
+	ID         string    `json:"id"`
+	Collection string    `json:"-"` // ID of the owner's collection
+	Account    string    `json:"-"` // ID of the owner
+	Name       string    `json:"name"`
+	Prefix     string    `json:"prefix"`
+	Profile    string    `json:"profile"`
+	Scopes     []string  `json:"scopes"`
+	CreatedBy  string    `json:"createdBy"`
+	Created    time.Time `json:"created"`
+	ExpiresAt  time.Time `json:"expiresAt"`
+	LastUsed   time.Time `json:"lastUsed,omitzero"`
 }
 
 // Request asks for a new key.
@@ -147,19 +149,11 @@ func (k *Keys) Verify(secret string) (*auth.Caller, error) {
 	if err != nil {
 		return nil, missing(err)
 	}
-	key := describe(row)
-	p := k.cfg.Profiles[key.Profile]
-	if p == nil || !p.Auth.APIKeys || !time.Now().Before(key.ExpiresAt) {
-		return nil, ErrInvalid
-	}
-	account, err := k.app.FindRecordById(row.GetString("collectionRef"), row.GetString("recordRef"))
+	account, p, err := k.owner(row)
 	if err != nil {
-		return nil, missing(err)
+		return nil, err
 	}
-	// The token key changes with the password. The config may have changed too.
-	if hash(account.TokenKey()) != row.GetString("tokenKeyHash") || account.Collection().Name != p.AuthCollection {
-		return nil, ErrInvalid
-	}
+	key := describe(row)
 	k.touch(row)
 	return &auth.Caller{
 		Account: account, Profile: p.Name, Connection: key.ID, App: key.Name, ExpiresAt: key.ExpiresAt,
@@ -179,18 +173,50 @@ func (k *Keys) touch(row *core.Record) {
 	}
 }
 
-// List returns the keys of an account, newest first.
+// List returns the working keys of an account, newest first.
 func (k *Keys) List(account *core.Record) ([]*Key, error) {
-	rows, err := k.app.FindRecordsByFilter(migrations.APIKeys, "collectionRef = {:c} && recordRef = {:r}", "-created", 0, 0,
-		dbx.Params{"c": account.Collection().Id, "r": account.Id})
+	return k.list("collectionRef = {:c} && recordRef = {:r}", dbx.Params{"c": account.Collection().Id, "r": account.Id})
+}
+
+// ListAll does the same for every account.
+func (k *Keys) ListAll() ([]*Key, error) { return k.list("id != ''", dbx.Params{}) }
+
+func (k *Keys) list(filter string, params dbx.Params) ([]*Key, error) {
+	params["now"] = time.Now().Unix()
+	rows, err := k.app.FindRecordsByFilter(migrations.APIKeys, filter+" && expires > {:now}", "-created", 0, 0, params)
 	if err != nil {
 		return nil, err
 	}
 	keys := make([]*Key, 0, len(rows))
 	for _, row := range rows {
+		_, _, err := k.owner(row)
+		if errors.Is(err, ErrInvalid) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
 		keys = append(keys, describe(row))
 	}
 	return keys, nil
+}
+
+// owner returns the account and profile of a key, or ErrInvalid if the key does
+// not work any more.
+func (k *Keys) owner(row *core.Record) (*core.Record, *config.Profile, error) {
+	p := k.cfg.Profiles[row.GetString("profile")]
+	if p == nil || !p.Auth.APIKeys || time.Now().Unix() >= int64(row.GetInt("expires")) {
+		return nil, nil, ErrInvalid
+	}
+	account, err := k.app.FindRecordById(row.GetString("collectionRef"), row.GetString("recordRef"))
+	if err != nil {
+		return nil, nil, missing(err)
+	}
+	// The token key changes with the password. The config may have changed too.
+	if hash(account.TokenKey()) != row.GetString("tokenKeyHash") || account.Collection().Name != p.AuthCollection {
+		return nil, nil, ErrInvalid
+	}
+	return account, p, nil
 }
 
 // Revoke stops a key at once. It does not check who asks.
@@ -232,7 +258,7 @@ func (k *Keys) profileOf(account *core.Record) *config.Profile {
 
 func describe(row *core.Record) *Key {
 	key := &Key{
-		ID: row.Id, Name: row.GetString("name"), Prefix: row.GetString("prefix"), Profile: row.GetString("profile"),
+		ID: row.Id, Collection: row.GetString("collectionRef"), Account: row.GetString("recordRef"), Name: row.GetString("name"), Prefix: row.GetString("prefix"), Profile: row.GetString("profile"),
 		Scopes: strings.Fields(row.GetString("scopes")), CreatedBy: row.GetString("createdBy"),
 		Created: row.GetDateTime("created").Time(), ExpiresAt: time.Unix(int64(row.GetInt("expires")), 0).UTC(),
 	}

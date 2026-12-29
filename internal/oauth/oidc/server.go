@@ -19,6 +19,7 @@ import (
 	"github.com/luikyv/go-oidc/pkg/goidc"
 	"github.com/luikyv/go-oidc/pkg/provider"
 
+	"github.com/xprees/pocketbase-mcp/internal/auth"
 	"github.com/xprees/pocketbase-mcp/internal/migrations"
 	"github.com/xprees/pocketbase-mcp/internal/oauth"
 )
@@ -217,8 +218,9 @@ func (s *server) consent(w http.ResponseWriter, r *http.Request, as *goidc.Authn
 		return show("Choose whether to allow access.")
 	}
 
-	account, err := s.cfg.App.FindAuthRecordByToken(r.PostFormValue(oauth.FieldToken), core.TokenTypeAuth)
-	if err != nil {
+	token := r.PostFormValue(oauth.FieldToken)
+	account, err := s.cfg.App.FindAuthRecordByToken(token, core.TokenTypeAuth)
+	if err != nil || !auth.FromSignIn(token) {
 		return show("Sign in first.")
 	}
 	if account.Collection().Name != p.AuthCollection {
@@ -292,7 +294,14 @@ func tokenError(err error) error {
 }
 
 func (s *server) ListGrants(_ context.Context, account *core.Record) ([]oauth.Grant, error) {
-	rows, err := s.store.grantsOf(account)
+	return s.list(s.store.grantsOf(account))
+}
+
+func (s *server) ListAllGrants(context.Context) ([]oauth.Grant, error) {
+	return s.list(s.store.grantsOf(nil))
+}
+
+func (s *server) list(rows []*core.Record, err error) ([]oauth.Grant, error) {
 	if err != nil {
 		return nil, err
 	}
@@ -300,11 +309,14 @@ func (s *server) ListGrants(_ context.Context, account *core.Record) ([]oauth.Gr
 	for _, r := range rows {
 		grants = append(grants, oauth.Grant{
 			ID:         r.Id,
+			Collection: r.GetString("collectionRef"),
+			Account:    r.GetString("recordRef"),
 			Profile:    r.GetString("profile"),
 			ClientID:   r.GetString("clientId"),
 			ClientName: r.GetString("clientName"),
 			Scopes:     strings.Fields(r.GetString("scopes")),
 			Created:    r.GetDateTime("created").Time(),
+			LastUsed:   r.GetDateTime("updated").Time(),
 			ExpiresAt:  time.Unix(int64(r.GetInt("expires")), 0),
 		})
 	}
