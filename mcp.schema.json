@@ -26,7 +26,10 @@
       "required": ["path", "authCollection", "auth"],
       "properties": {
         "path": { "type": "string", "pattern": "^/mcp(/[a-z0-9-]+)*$" },
-        "authCollection": { "anyOf": [{ "$ref": "#/$defs/collectionName" }, { "const": "_superusers" }] },
+        "authCollection": {
+          "description": "Whose records may connect. API rules do not apply to _superusers, so the whitelist is their only limit.",
+          "anyOf": [{ "$ref": "#/$defs/collectionName" }, { "const": "_superusers" }]
+        },
         "auth": {
           "type": "object",
           "additionalProperties": false,
@@ -34,12 +37,22 @@
             "cimd": { "type": "boolean", "default": false },
             "dcr": { "type": "boolean", "default": false, "description": "Deprecated. Opens registration for the whole server." },
             "apiKeys": { "type": "boolean", "default": false },
-            "apiKeyMaxDays": { "type": "integer", "minimum": 1, "maximum": 365, "default": 90 }
+            "apiKeyMaxDays": { "type": "integer", "minimum": 1, "maximum": 365, "default": 90 },
+            "apiKeyCreators": {
+              "type": "array",
+              "description": "Who may create keys: an account for itself, or a superuser for an account in authCollection.",
+              "items": { "enum": ["self", "superuser"] },
+              "minItems": 1,
+              "uniqueItems": true,
+              "default": ["self", "superuser"]
+            }
           },
           "anyOf": [
             { "properties": { "cimd": { "const": true } }, "required": ["cimd"] },
             { "properties": { "apiKeys": { "const": true } }, "required": ["apiKeys"] }
-          ]
+          ],
+          "if": { "required": ["apiKeyCreators"] },
+          "then": { "properties": { "apiKeys": { "const": true } }, "required": ["apiKeys"] }
         },
         "collections": {
           "type": "object",
@@ -48,9 +61,7 @@
         },
         "tools": { "type": "array", "items": { "anyOf": [{ "$ref": "#/$defs/name" }, { "$ref": "#/$defs/tool" }] } },
         "resources": { "type": "array", "items": { "anyOf": [{ "$ref": "#/$defs/name" }, { "$ref": "#/$defs/viewResource" }] } }
-      },
-      "if": { "properties": { "authCollection": { "const": "_superusers" } } },
-      "then": { "properties": { "auth": { "properties": { "cimd": { "const": false } } } } }
+      }
     },
     "collectionName": {
       "type": "string",

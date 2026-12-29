@@ -60,8 +60,8 @@ profiles:
 
   admins:
     path: /mcp/admin
-    authCollection: mcp_admins
-    auth: { cimd: true, apiKeys: true, apiKeyMaxDays: 30 }
+    authCollection: _superusers
+    auth: { cimd: true, apiKeys: true, apiKeyMaxDays: 30, apiKeyCreators: [self] }
     collections:
       posts:
         operations: [list, view, create, update]
@@ -85,6 +85,7 @@ profiles:
 | `auth.cimd` | OAuth sign-in with Client ID Metadata Documents |
 | `auth.dcr` | Deprecated and off by default. Turning it on opens registration for the whole server |
 | `auth.apiKeys`, `auth.apiKeyMaxDays` | Allow API keys, and their longest lifetime |
+| `auth.apiKeyCreators` | Who may create keys. `self`: an account for itself. `superuser`: a superuser for someone else. Default: both. Only allowed with `apiKeys: true` |
 | `operations` | Any of `list`, `view`, `create`, `update`, `delete` |
 | `readonlyFields` | Returned, but refused in writes |
 | `hiddenFields` | Never returned, and refused in writes, filters, sorts and expands |
@@ -102,17 +103,9 @@ Steps:
 
 ### Admin access
 
-Prefer a separate `mcp_admins` auth collection over `_superusers`. Superusers bypass API rules, so the whitelist is their only limit, and they can use API keys but not CIMD.
+`authCollection: _superusers` is the simplest choice. Superusers skip API rules, so the whitelist and scopes are their only limits. List only the operations they need, and leave out `delete` unless someone asks for it.
 
-1. Add the collection in a migration. Leave its list, view, create, update, delete and manage rules as superuser-only (null).
-2. Turn on MFA. It needs two sign-in methods, and email codes need SMTP.
-3. Add this to the rules of each exposed collection, only for the operations it needs. Join it to the existing rule with `||`, and show the user the before and after:
-
-   ```
-   @request.auth.collectionName = "mcp_admins"
-   ```
-
-4. An existing rule such as `author = @request.auth.id` can stay as it is. A rule such as `@request.auth.id != ""` already lets every signed-in account in, including `mcp_admins`; point that out.
+For admins who must stay limited by API rules, create a normal auth collection such as `staff`. Keep its own rules superuser-only (null), and add `@request.auth.collectionName = "staff"` with `||` to the rules of each collection it may use. A rule such as `@request.auth.id != ""` already lets every signed-in account in, including staff; point that out.
 
 ## Connect and manage clients
 

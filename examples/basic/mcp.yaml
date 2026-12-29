@@ -24,8 +24,8 @@ profiles:
 
   admins:
     path: /mcp/admin
-    authCollection: mcp_admins
-    auth: { cimd: true, apiKeys: true, apiKeyMaxDays: 30 }
+    authCollection: _superusers # API rules do not apply, only this whitelist
+    auth: { cimd: true, apiKeys: true, apiKeyMaxDays: 30, apiKeyCreators: [self] }
     collections:
       posts:
         operations: [list, view, create, update]

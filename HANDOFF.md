@@ -1,6 +1,6 @@
 # PocketBase MCP image: implementation handoff
 
-Prepared 29 December 2026. Start here.
+Prepared 29 December 2026. **`PLAN.md` replaces this document where they differ.** It is kept for its background and for the GitHub setup in section 7.
 
 ## 1. Goal
 

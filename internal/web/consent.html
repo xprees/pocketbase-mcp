@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Allow access?</title>
+{{template "style" .Nonce}}
+</head>
+<body>
+<main>
+  <h1>Allow {{or .C.ClientName .ClientHost}} to use your account?</h1>
+  <dl>
+    <dt>App from</dt><dd>{{.ClientHost}}</dd>
+    <dt>Returns you to</dt><dd>{{.RedirectHost}}</dd>
+    <dt>Access to</dt><dd>{{.C.Profile.Name}}: {{range $i, $s := .C.Scopes}}{{if $i}}, {{end}}{{$s}}{{end}}</dd>
+  </dl>
+  <p id="problem" role="alert">{{.C.Problem}}</p>
+  <form id="consent" method="post" action="{{.C.Action}}">
+    <!-- The sign-in fields have no name, so they are never sent with the form. -->
+    <label for="identity">Email</label>
+    <input id="identity" autocomplete="username" autocapitalize="none" required>
+    <label for="password">Password</label>
+    <input id="password" type="password" autocomplete="current-password" required>
+    <input id="token" type="hidden" name="token">
+    <div class="actions">
+      <button name="decision" value="deny" formnovalidate>Cancel</button>
+      <button id="approve" type="button">Allow</button>
+    </div>
+  </form>
+</main>
+<script nonce="{{.Nonce}}">
+  const form = document.getElementById("consent");
+  const approve = document.getElementById("approve");
+  const problem = document.getElementById("problem");
+
+  async function allow() {
+    if (!form.reportValidity()) return;
+    approve.disabled = true;
+    problem.textContent = "";
+    try {
+      const res = await fetch("/api/collections/" + encodeURIComponent({{.C.Profile.AuthCollection}}) + "/auth-with-password", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ identity: identity.value, password: password.value }),
+      });
+      const data = await res.json();
+      if (!data.token) {
+        problem.textContent = data.mfaId
+          ? "This account needs a second sign-in step, which this page does not support yet."
+          : "Wrong email or password.";
+        return;
+      }
+      token.value = data.token;
+      const decision = document.createElement("input");
+      decision.type = "hidden";
+      decision.name = "decision";
+      decision.value = "approve";
+      form.append(decision);
+      form.submit();
+    } catch {
+      problem.textContent = "The server could not be reached. Try again.";
+    } finally {
+      approve.disabled = false;
+    }
+  }
+
+  const { identity, password, token } = form.elements;
+  approve.addEventListener("click", allow);
+  password.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") { e.preventDefault(); allow(); }
+  });
+  identity.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") { e.preventDefault(); password.focus(); }
+  });
+</script>
+</body>
+</html>

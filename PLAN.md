@@ -32,7 +32,7 @@ Throwaway code on PocketBase v0.43.3, MCP Go SDK v1.9.1 and go-oidc v0.27.0. All
 - go-oidc ran on PocketBase collections: CIMD, consent, PKCE, code redemption, refresh rotation, reuse detection, per-profile resources and password-change revocation.
 - In 20 rounds of 8 concurrent redemptions, no code succeeded more than once.
 
-Not tested yet: a real Claude sign-in, go-oidc's own protection when fetching client documents, social sign-in, Docker builds, and every workflow.
+Not tested yet: a real Claude sign-in, social sign-in, and the Nightly, Release and Publish workflows. Those three are added in Phase 4.
 
 ## 3. Corrections to the handoff
 
@@ -83,10 +83,11 @@ Rules for the go-oidc adapter:
 
 - Store only hashes of codes and tokens, in system collections.
 - Save grants with a version check, so two simultaneous redemptions or refreshes cannot both succeed.
-- Reusing an old refresh token revokes the grant.
+- Reusing an old refresh token revokes the grant, however old it is. For 30 seconds after a rotation it is only refused, because some clients refresh twice at once.
+- Never accept a refresh token as an access token. The library's own check does.
+- Pass our protected HTTP client for every outgoing request. The library protects only the client document, not addresses inside it.
 - Store a hash of the account's token key in the grant and compare it on every check.
 - Accept `http://localhost:PORT` only when the client's document lists that path without a port.
-- Use its default protected HTTP client for client documents.
 - Serve our own trimmed metadata, and do not mount the OpenID endpoints.
 - Require one known resource, and check that the account belongs to that profile's collection.
 
@@ -101,7 +102,7 @@ authCollection: _superusers
 - Superuser records and other system collections are still never exposed as data.
 - MCP tokens and keys never work on the dashboard or the normal PocketBase API.
 - The docs explain in one short paragraph how to use a separate collection when admins should stay limited by API rules.
-- Superuser OAuth sign-in is untested so far. Phase 0 tests it.
+- Superuser OAuth sign-in works in the automated tests and in a browser. A real Claude sign-in is still to be done in Phase 0.
 
 ## 7. API keys
 
@@ -127,9 +128,9 @@ Each phase ends with its tests passing and a pull request.
 
 ### Phase 0: foundation
 
-- [ ] Create `main`; add the handoff files, licence, and skills in `.claude/skills`; replace `OWNER/REPO`
-- [ ] Go module and binary with `jsvm` and `migratecmd`, without self-update
-- [ ] `AuthServer` interface, go-oidc adapter and contract tests, rebuilt properly from the prototype
+- [x] Create `main`; add the handoff files, licence, and skills in `.claude/skills`; replace `OWNER/REPO`
+- [x] Go module and binary with `jsvm` and `migratecmd`, without self-update
+- [x] `AuthServer` interface, go-oidc adapter and contract tests, rebuilt properly from the prototype
 - [ ] Sign in with real Claude against a staging server, as a normal account and as a superuser
 
 **Done when:** CI is green on the foundation, and Claude completes sign-in. If go-oidc fails here, only the adapter changes.
@@ -167,6 +168,7 @@ Each phase ends with its tests passing and a pull request.
 - [ ] Load test, and a backup restored into a fresh container
 - [ ] README, security policy and upgrade guide
 - [ ] Security review by someone who did not write the code
+- [ ] Nightly, Release and Publish workflows from the handoff package
 - [ ] First release, then one full Nightly run
 
 **Done when:** the test list in the image skill passes and the first image is published.
