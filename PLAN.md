@@ -8,7 +8,7 @@ Builds on `HANDOFF.md` and its skills. Where they differ, this plan wins, and th
 |---|---|
 | Repository and image | `github.com/xprees/pocketbase-mcp`, `ghcr.io/xprees/pocketbase-mcp`, public, MIT |
 | OAuth server | `luikyv/go-oidc`, pinned, behind our own interface |
-| Admin access | Chosen per profile with `authCollection`. A separate `mcp_admins` collection is recommended and used in the examples; `_superusers` is allowed when a project sets it explicitly |
+| Admin access | The admin example uses `_superusers`. `authCollection` accepts any auth collection, so a project can use its own, such as `staff`, for limited admins |
 | API keys | Account owners and superusers can create them. `mcp.yaml` sets who may, per profile |
 | New PocketBase versions | Nightly publishes every stable version, minor ones included, once all tests pass |
 | Database upgrades | Normal PocketBase migrations, which `serve` applies at startup. We add no upgrade mechanism of our own and make no local copy first; the README tells people to back up |
@@ -42,6 +42,7 @@ Not tested yet: a real Claude sign-in, go-oidc's own protection when fetching cl
 4. **Internal routes.** Guard them with a private Go context value instead of a secret header. Outside requests cannot set it, and there is no secret to leak.
 5. **Cache hints.** When `cacheScope` is unset, the MCP SDK fills in the protocol default, `public`. We always set it, `private` by default.
 6. **Superusers.** The handoff allows them with API keys only, because its OAuth plugin refuses them. go-oidc has no such limit, so remove that rule from the schema and skills and allow OAuth too. See section 6.
+   Also remove `mcp_admins` from the example config, migration, API rules, hooks, tests and skills. The example admin profile has no `delete` operation.
 7. **OAuth.** Replace the `velastack/pocketbase-oauth` instructions with section 5.
 8. **Go versions.** Tags such as `v0.43.3-1` count as pre-releases in Go. The docs tell importers to pin the exact version.
 
@@ -95,10 +96,11 @@ Rules for the go-oidc adapter:
 authCollection: _superusers
 ```
 
-- Never the default. The server logs a warning at startup that API rules do not apply to this profile.
-- The whitelist, field rules and scopes are the only limits, so every one of them is tested against a superuser caller.
+- Used only when a profile names it. The server logs a warning at startup that API rules do not apply to this profile.
+- The whitelist, field rules and scopes are the only limits, so every one of them is tested against a superuser caller. These tests are required for every release.
 - Superuser records and other system collections are still never exposed as data.
 - MCP tokens and keys never work on the dashboard or the normal PocketBase API.
+- The docs explain in one short paragraph how to use a separate collection when admins should stay limited by API rules.
 - Superuser OAuth sign-in is untested so far. Phase 0 tests it.
 
 ## 7. API keys
