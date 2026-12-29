@@ -261,10 +261,12 @@ func TestCronTool(t *testing.T) {
 
 func TestCronToolRespectsSuperuserIPs(t *testing.T) {
 	e := startCustom(t)
-	c := e.as("/mcp/admin", e.admin)
+	// Before the first request: PocketBase logs a request after answering it, and
+	// reads its settings then without a lock.
 	settings := e.app.Settings()
 	settings.SuperuserIPs = []string{"10.9.9.9"}
 	e.ok(e.app.Save(settings))
+	c := e.as("/mcp/admin", e.admin)
 	c.refused("write_log", nil)
 	c.refused("search", nil)
 	time.Sleep(100 * time.Millisecond)
