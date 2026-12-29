@@ -4,6 +4,8 @@ docs
 examples
 skills
 scripts
+e2e
+testdata
 **/pb_data
 **/.env*
 *.md

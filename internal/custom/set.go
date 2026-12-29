@@ -14,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	"ganigeorgiev.com/pocketbase/pocketbase/core"
+	"ganigeorgiev.com/pocketbase/pocketbase/tools/router"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/xprees/pocketbase-mcp/internal/auth"
@@ -141,7 +142,18 @@ func New(app core.App, d *dispatch.Dispatcher, r *Registry, jobs *Jobs, crons *C
 		}
 		out := tool.Tool{Name: t.Name, Description: t.Description, Scope: t.Scope, Input: input, Annotations: annotations(t.ReadOnly, t.Destructive)}
 		if t.Cron != "" {
-			out.Call = func(context.Context, tool.Call) (any, error) { return crons.start(t.Cron) }
+			out.Call = func(ctx context.Context, c tool.Call) (any, error) {
+				// Through the router, so that PocketBase's own limits apply, such as
+				// the addresses that superusers may use.
+				raw, err := send(ctx, d, dispatch.Request{
+					Account: c.Caller.Account, Origin: c.HTTP, Method: http.MethodPost, Path: cronPath,
+					Body: map[string]any{"id": t.Cron}, Internal: &dispatch.Internal{},
+				})
+				if err != nil {
+					return nil, err
+				}
+				return answer(raw), nil
+			}
 		} else {
 			r, err := parseRoute(t.Route, input)
 			if err != nil {
@@ -304,6 +316,8 @@ func answer(raw []byte) any {
 	return string(raw)
 }
 
+const cronPath = "/api/mcp/cron"
+
 // Crons starts cron jobs on request.
 type Crons struct {
 	app     core.App
@@ -320,6 +334,23 @@ func cronJob(app core.App, id string) func() {
 		}
 	}
 	return nil
+}
+
+// Mount adds the internal route that starts a cron job.
+func (c *Crons) Mount(r *router.Router[*core.RequestEvent]) {
+	r.POST(cronPath, func(e *core.RequestEvent) error {
+		var body struct {
+			ID string `json:"id"`
+		}
+		if err := e.BindBody(&body); err != nil {
+			return e.BadRequestError("", err)
+		}
+		out, err := c.start(body.ID)
+		if err != nil {
+			return e.BadRequestError(err.Error(), nil)
+		}
+		return e.JSON(http.StatusOK, out)
+	}).BindFunc(guard)
 }
 
 func (c *Crons) start(id string) (any, error) {

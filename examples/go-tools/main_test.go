@@ -96,6 +96,7 @@ func start(t *testing.T) server {
 	}
 
 	app := newApp(pocketbase.NewWithConfig(pocketbase.Config{DefaultDataDir: filepath.Join(dir, "pb_data"), HideStartBanner: true}))
+	app.OnServe().Unbind("__pbCronStart__") // the test needs no scheduled jobs
 	app.OnServe().BindFunc(func(e *core.ServeEvent) error {
 		e.Listener, e.InstallerFunc = listener, nil
 		return e.Next()

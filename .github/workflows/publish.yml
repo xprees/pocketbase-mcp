@@ -1,0 +1,211 @@
+name: Publish image
+
+# Build, test, scan and publish one existing git tag. Called by Nightly and Release.
+# A published version is never overwritten.
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        description: "Existing git tag, such as v0.43.3-1"
+        required: true
+        type: string
+      first_publish:
+        required: false
+        type: boolean
+        default: false
+
+permissions: {}
+
+jobs:
+  prepare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: read
+    outputs:
+      image: ${{ steps.prepare.outputs.image }}
+      version: ${{ steps.prepare.outputs.version }}
+      pocketbase: ${{ steps.prepare.outputs.pocketbase }}
+      exists: ${{ steps.prepare.outputs.exists }}
+      newest: ${{ steps.prepare.outputs.newest }}
+      created: ${{ steps.prepare.outputs.created }}
+      revision: ${{ steps.prepare.outputs.revision }}
+      previous: ${{ steps.prepare.outputs.previous }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ inputs.tag }}
+          fetch-depth: 0
+          persist-credentials: false
+      - id: prepare
+        env:
+          TAG: ${{ inputs.tag }}
+          FIRST_PUBLISH: ${{ inputs.first_publish }}
+          GHCR_USER: ${{ github.actor }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          [[ "$TAG" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)-[0-9]+$ ]] || { echo "Invalid tag: $TAG"; exit 1; }
+          pocketbase=${BASH_REMATCH[1]}
+          test "$(scripts/current-pocketbase.sh)" = "$pocketbase"
+          repo=${GITHUB_REPOSITORY,,}
+          exists=$(scripts/image-exists.sh "$repo" "${TAG#v}")
+          previous=$(scripts/previous-image.sh "$repo" "$TAG")
+          newest=$(git tag --list 'v*' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+-[0-9]+$' | sort -V | tail -n 1)
+          {
+            echo "image=ghcr.io/$repo"
+            echo "version=${TAG#v}"
+            echo "pocketbase=$pocketbase"
+            echo "exists=$exists"
+            echo "newest=$([[ "$newest" == "$TAG" ]] && echo true || echo false)"
+            echo "created=$(git log -1 --format=%cI)"
+            echo "previous=$previous"
+            echo "revision=$(git rev-parse HEAD)"
+          } | tee -a "$GITHUB_OUTPUT"
+
+  build:
+    needs: prepare
+    if: needs.prepare.outputs.exists == 'false'
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      packages: write
+    env:
+      IMAGE: ${{ needs.prepare.outputs.image }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ inputs.tag }}
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Build the candidate
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          load: true
+          pull: true
+          tags: candidate:test
+          build-args: IMAGE_VERSION=${{ needs.prepare.outputs.version }}
+      - name: Smoke test
+        run: |
+          scripts/smoke.sh --example minimal candidate:test
+          scripts/smoke.sh --example basic candidate:test
+      - name: Vulnerability scan
+        uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6 # v7.4.3
+        with:
+          image: candidate:test
+          severity-cutoff: high
+          only-fixed: true
+          output-format: table
+
+      # Only now, so that the scanner runs without the login.
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Upgrade test
+        env:
+          PREVIOUS: ${{ needs.prepare.outputs.previous }}
+        run: scripts/upgrade.sh candidate:test "$PREVIOUS"
+      # Same builder and inputs, so the layers come from the cache of the tested build.
+      - name: Push by digest
+        id: push
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          build-args: IMAGE_VERSION=${{ needs.prepare.outputs.version }}
+          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
+          provenance: mode=max
+          sbom: true
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.version=${{ needs.prepare.outputs.version }}
+            org.opencontainers.image.revision=${{ needs.prepare.outputs.revision }}
+            org.opencontainers.image.created=${{ needs.prepare.outputs.created }}
+            org.opencontainers.image.title=PocketBase MCP
+            io.pocketbase.version=${{ needs.prepare.outputs.pocketbase }}
+      - name: Save the digest
+        env:
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/digests"
+          touch "$RUNNER_TEMP/digests/${DIGEST#sha256:}"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: digest-${{ matrix.arch }}
+          path: ${{ runner.temp }}/digests/*
+          if-no-files-found: error
+          retention-days: 1
+
+  # Runs only when every CPU type passed, so no half-finished version appears.
+  release:
+    needs: [prepare, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      packages: write
+      id-token: write
+      attestations: write
+    env:
+      IMAGE: ${{ needs.prepare.outputs.image }}
+      VERSION: ${{ needs.prepare.outputs.version }}
+      POCKETBASE: ${{ needs.prepare.outputs.pocketbase }}
+      TAG: ${{ inputs.tag }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: digest-*
+          path: ${{ runner.temp }}/digests
+          merge-multiple: true
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Publish the version
+        id: manifest
+        run: |
+          sources=()
+          for file in "$RUNNER_TEMP"/digests/*; do sources+=("${IMAGE}@sha256:$(basename "$file")"); done
+          test "${#sources[@]}" -eq 2
+          docker buildx imagetools create --tag "${IMAGE}:${VERSION}" "${sources[@]}"
+          digest=$(docker buildx imagetools inspect "${IMAGE}:${VERSION}" --format '{{json .Manifest}}' | jq -er .digest)
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.manifest.outputs.digest }}
+          push-to-registry: true
+      # "edge" moves, for a staging server that should update itself. Production pins VERSION.
+      - name: Move the edge tag
+        if: needs.prepare.outputs.newest == 'true'
+        env:
+          DIGEST: ${{ steps.manifest.outputs.digest }}
+        run: docker buildx imagetools create --tag "${IMAGE}:edge" "${IMAGE}@${DIGEST}"
+      - name: Create the GitHub release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          DIGEST: ${{ steps.manifest.outputs.digest }}
+          NEWEST: ${{ needs.prepare.outputs.newest }}
+        run: |
+          # shellcheck disable=SC2016 # the backticks are Markdown
+          notes=$(printf 'PocketBase v%s\n\n```\n%s:%s@%s\n```\n\nRead the PocketBase changelog before you upgrade: https://ganigeorgiev.com/pocketbase/pocketbase/releases\n' \
+            "$POCKETBASE" "$IMAGE" "$VERSION" "$DIGEST")
+          gh release create "$TAG" --verify-tag --title "$VERSION" --notes "$notes" --generate-notes --latest="$NEWEST"
+          echo "Published \`${IMAGE}:${VERSION}\` (\`${DIGEST}\`)" >> "$GITHUB_STEP_SUMMARY"

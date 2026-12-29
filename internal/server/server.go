@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -24,17 +25,23 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/oauthex"
 
 	"github.com/xprees/pocketbase-mcp/internal/apikeys"
+	"github.com/xprees/pocketbase-mcp/internal/audit"
 	"github.com/xprees/pocketbase-mcp/internal/auth"
 	"github.com/xprees/pocketbase-mcp/internal/config"
 	"github.com/xprees/pocketbase-mcp/internal/connections"
 	"github.com/xprees/pocketbase-mcp/internal/custom"
 	"github.com/xprees/pocketbase-mcp/internal/dispatch"
+	"github.com/xprees/pocketbase-mcp/internal/limit"
 	"github.com/xprees/pocketbase-mcp/internal/oauth"
 	"github.com/xprees/pocketbase-mcp/internal/oauth/oidc"
 	"github.com/xprees/pocketbase-mcp/internal/records"
 	"github.com/xprees/pocketbase-mcp/internal/tool"
 	"github.com/xprees/pocketbase-mcp/internal/web"
 )
+
+// maxRequest is far more than any tool input needs. PocketBase allows 32 MB,
+// and the MCP SDK keeps the whole request in memory.
+const maxRequest = 2 << 20
 
 const metadataPrefix = "/.well-known/oauth-protected-resource"
 
@@ -68,6 +75,9 @@ type server struct {
 	registry   *custom.Registry
 	jobs       *custom.Jobs
 	crons      *custom.Crons
+	audit      *audit.Log
+	sdkLogger  *slog.Logger
+	limits     map[string]*limit.Limiter // by profile
 }
 
 // Serve mounts the MCP server and then lets PocketBase start. It must run in
@@ -81,12 +91,21 @@ func serve(e *core.ServeEvent, cfg *config.Config, reg *custom.Registry, client 
 	if err := cfg.Check(e.App); err != nil {
 		return fmt.Errorf("mcp.yaml: %w", err)
 	}
-	s := &server{app: e.App, cfg: cfg, keys: apikeys.New(e.App, cfg), dispatcher: dispatch.New(e.App), registry: reg, crons: custom.NewCrons(e.App)}
+	s := &server{app: e.App, cfg: cfg, keys: apikeys.New(e.App, cfg), dispatcher: dispatch.New(e.App), registry: reg, crons: custom.NewCrons(e.App), sdkLogger: slog.New(quiet{e.App.Logger().Handler()})}
 	var err error
 	if s.jobs, err = custom.NewJobs(e.App, s.dispatcher); err != nil {
 		return err
 	}
+	if s.audit, err = audit.New(e.App, cfg.AuditDays); err != nil {
+		return err
+	}
+	s.limits = map[string]*limit.Limiter{}
+	for _, p := range cfg.Sorted() {
+		s.limits[p.Name] = limit.New(p.RateLimit)
+	}
+	e.Router.Bind(s.dispatcher.Middleware())
 	reg.Mount(e.Router)
+	s.crons.Mount(e.Router)
 	ui, err := web.New(web.DefaultDir(s.app), s.app.IsDev())
 	if err != nil {
 		return err
@@ -169,7 +188,7 @@ func (s *server) mountProfile(e *core.ServeEvent, p *config.Profile) error {
 
 	handler := mcp.NewStreamableHTTPHandler(func(r *http.Request) *mcp.Server { return s.build(p, set, extra, r) }, &mcp.StreamableHTTPOptions{
 		Stateless: true,
-		Logger:    s.app.Logger(),
+		Logger:    s.sdkLogger,
 		// It would refuse a reverse proxy on the same machine. checkOrigin and
 		// the bearer token already stop DNS rebinding.
 		DisableLocalhostProtection: true,
@@ -180,7 +199,9 @@ func (s *server) mountProfile(e *core.ServeEvent, p *config.Profile) error {
 	// One route per method: Any conflicts with the static file route.
 	for _, method := range []string{http.MethodGet, http.MethodPost, http.MethodDelete} {
 		// PocketBase would refuse our tokens before we see them.
-		e.Router.Route(method, p.Path, apis.WrapStdHandler(protected)).Unbind(apis.DefaultRejectUnknownTokenMiddlewareId)
+		e.Router.Route(method, p.Path, apis.WrapStdHandler(protected)).
+			Unbind(apis.DefaultRejectUnknownTokenMiddlewareId, apis.DefaultBodyLimitMiddlewareId).
+			Bind(apis.BodyLimit(maxRequest))
 	}
 	return nil
 }
@@ -262,7 +283,7 @@ func (s *server) build(p *config.Profile, set *records.Set, extra *custom.Set, r
 		capabilities.Resources = &mcp.ResourceCapabilities{}
 	}
 	srv := mcp.NewServer(&mcp.Implementation{Name: "pocketbase-mcp", Title: p.Name, Version: Version()}, &mcp.ServerOptions{
-		Logger:       s.app.Logger(),
+		Logger:       s.sdkLogger,
 		Capabilities: capabilities,
 		// Unset would mean "public", so a shared cache could mix up accounts.
 		SetCacheable: func(_ context.Context, _ mcp.Request, c *mcp.Cacheable) {
@@ -280,10 +301,13 @@ func (s *server) build(p *config.Profile, set *records.Set, extra *custom.Set, r
 		return srv
 	}
 	tools := slices.DeleteFunc(set.Tools(), func(t tool.Tool) bool { return !caller.Has(t.Scope) })
-	for _, t := range append(tools, extra.Tools(caller)...) {
+	tools = append(tools, extra.Tools(caller)...)
+	resources := extra.Resources(caller)
+	srv.AddReceivingMiddleware(s.watch(caller, tools, resources))
+	for _, t := range tools {
 		srv.AddTool(&mcp.Tool{Name: t.Name, Description: t.Description, InputSchema: t.Input, Annotations: t.Annotations}, s.handler(t, caller, r))
 	}
-	for _, res := range extra.Resources(caller) {
+	for _, res := range resources {
 		read := s.reader(res, caller, r)
 		if res.Template {
 			srv.AddResourceTemplate(&mcp.ResourceTemplate{Name: res.Name, Description: res.Description, URITemplate: res.URI, MIMEType: res.MIMEType}, read)

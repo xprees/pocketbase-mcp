@@ -3,12 +3,15 @@
 package oidc
 
 import (
+	"cmp"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
 	"errors"
 	"net/http"
+	"net/netip"
+	"net/url"
 	"slices"
 	"strings"
 	"time"
@@ -20,11 +23,18 @@ import (
 	"github.com/luikyv/go-oidc/pkg/provider"
 
 	"github.com/xprees/pocketbase-mcp/internal/auth"
+	"github.com/xprees/pocketbase-mcp/internal/limit"
 	"github.com/xprees/pocketbase-mcp/internal/migrations"
 	"github.com/xprees/pocketbase-mcp/internal/oauth"
 )
 
-const maxBody = 64 << 10
+const (
+	maxBody  = 64 << 10
+	maxQuery = 8 << 10
+
+	authorizePerMinute = 60  // for each address
+	maxAuthorizing     = 100 // at the same time
+)
 
 type server struct {
 	cfg   oauth.Config
@@ -135,7 +145,7 @@ func (s *server) Mount(r *router.Router[*core.RequestEvent]) error {
 	g := r.Group(oauth.PathPrefix)
 	g.Bind(apis.BodyLimit(maxBody))
 	g.Unbind(apis.DefaultRejectUnknownTokenMiddlewareId)
-	g.GET("/authorize", h)
+	g.GET("/authorize", h).BindFunc(s.open())
 	g.GET("/authorize/{session}", h)
 	g.POST("/authorize/{session}", h)
 	g.POST("/token", h)
@@ -160,6 +170,89 @@ func (s *server) Mount(r *router.Router[*core.RequestEvent]) error {
 		})
 	})
 	return nil
+}
+
+// open guards the only endpoint where strangers can store something and make the
+// server fetch an address.
+func (s *server) open() func(*core.RequestEvent) error {
+	perAddress := limit.New(authorizePerMinute)
+	slots := make(chan struct{}, maxAuthorizing)
+	return func(e *core.RequestEvent) error {
+		refuse := func(status int, message string) error {
+			return s.cfg.UI.Error(e.Response, e.Request, status, message)
+		}
+		if len(e.Request.URL.RawQuery) > maxQuery {
+			return refuse(http.StatusRequestURITooLong, "The request is too long.")
+		}
+		// The library would answer some modes with a page that sends a form.
+		if mode := e.Request.URL.Query().Get("response_mode"); mode != "" && mode != "query" {
+			return refuse(http.StatusBadRequest, "This response mode is not supported.")
+		}
+		if ok, _ := perAddress.Allow(network(e.RealIP()), time.Now()); !ok {
+			return refuse(http.StatusTooManyRequests, "Too many requests. Wait a minute and try again.")
+		}
+		select {
+		case slots <- struct{}{}:
+			defer func() { <-slots }()
+		default:
+			return refuse(http.StatusServiceUnavailable, "The server is busy. Try again.")
+		}
+
+		// The library reports a problem by sending the browser to the app. Nobody
+		// has agreed to go there yet, so show the problem here instead.
+		w := &noRedirect{ResponseWriter: e.Response}
+		e.Response = w
+		err := e.Next()
+		e.Response = w.ResponseWriter
+		if err != nil || w.location == nil {
+			return err
+		}
+		q := w.location.Query()
+		if q.Get("error") == "" {
+			q, _ = url.ParseQuery(w.location.Fragment) // where some response types expect it
+		}
+		message := cmp.Or(q.Get("error_description"), "The app sent a wrong request.")
+		return refuse(http.StatusBadRequest, message)
+	}
+}
+
+// network returns what one visitor usually has: an IPv4 address, or an IPv6
+// network, in which they can pick any address.
+func network(ip string) string {
+	addr, err := netip.ParseAddr(ip)
+	if err != nil || addr.Unmap().Is4() {
+		return ip
+	}
+	prefix, err := addr.WithZone("").Prefix(64)
+	if err != nil {
+		return ip
+	}
+	return prefix.String()
+}
+
+// noRedirect keeps a redirect from being sent.
+type noRedirect struct {
+	http.ResponseWriter
+	location *url.URL
+}
+
+func (w *noRedirect) WriteHeader(status int) {
+	if status < 300 || status > 399 {
+		w.ResponseWriter.WriteHeader(status)
+		return
+	}
+	w.location, _ = url.Parse(w.Header().Get("Location"))
+	if w.location == nil {
+		w.location = &url.URL{}
+	}
+	w.Header().Del("Location")
+}
+
+func (w *noRedirect) Write(p []byte) (int, error) {
+	if w.location != nil {
+		return len(p), nil
+	}
+	return w.ResponseWriter.Write(p)
 }
 
 func (s *server) profile(resources goidc.Resources) (oauth.Profile, bool) {

@@ -97,7 +97,8 @@ curl -fsS "$base/.well-known/oauth-authorization-server" \
 pass "CIMD is advertised and DCR is not"
 
 profile=$(sed -n '/^profiles:/,$ s/^  \([a-z][a-z0-9_-]*\): *$/\1/p' "$config" | head -n 1)
-curl -fsS "$base/api/mcp/apps/$profile" | grep -q 'id="mcp-connections"' || fail "the connected-apps page is served"
+page=$(curl -fsS "$base/api/mcp/apps/$profile") || fail "the connected-apps page is served"
+grep -q 'id="mcp-connections"' <<<"$page" || fail "the connected-apps page is served"
 pass "the connected-apps page is served"
 
 if [[ "$example" == "minimal" ]]; then
@@ -112,7 +113,7 @@ if [[ "$example" == "minimal" ]]; then
     -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"create_notes","arguments":{"text":"from the smoke test"}}}') \
     || fail "an API key can call a tool"
   # The owner is set by a hook, so this also proves that hooks run.
-  grep -q 'from the smoke test' <<<"$result" && grep -Eq '"owner":"[a-z0-9]{15}"' <<<"$result" \
+  [[ "$result" == *"from the smoke test"* ]] && [[ "$result" =~ \"owner\":\"[a-z0-9]{15}\" ]] \
     || fail "a tool creates a record and runs its hook: $result"
   pass "an API key creates a record through MCP"
 fi

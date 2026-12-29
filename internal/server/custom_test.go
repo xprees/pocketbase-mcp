@@ -163,6 +163,9 @@ func TestInternalRoutesRefuseDirectCalls(t *testing.T) {
 			t.Errorf("%s with a key: %d", name, res.StatusCode)
 		}
 	}
+	if res, body := e.http("POST", "/api/mcp/cron", token, nil, `{"id":"writeLog"}`); res.StatusCode != 404 {
+		t.Errorf("cron: %d %s", res.StatusCode, body)
+	}
 }
 
 func (c *client) wait(id any, state string) map[string]any {
@@ -256,6 +259,35 @@ func TestCronTool(t *testing.T) {
 	c.must("write_log", nil)
 }
 
+func TestCronToolRespectsSuperuserIPs(t *testing.T) {
+	e := startCustom(t)
+	// Before the first request: PocketBase logs a request after answering it, and
+	// reads its settings then without a lock.
+	settings := e.app.Settings()
+	settings.SuperuserIPs = []string{"10.9.9.9"}
+	e.ok(e.app.Save(settings))
+	c := e.as("/mcp/admin", e.admin)
+	c.refused("write_log", nil)
+	c.refused("search", nil)
+	time.Sleep(100 * time.Millisecond)
+	if n, err := e.app.CountRecords("logs", dbx.HashExp{"line": "from cron"}); err != nil || n != 0 {
+		t.Errorf("ran %d times: %v", n, err)
+	}
+	e.as("/mcp", e.user).must("write_log", nil)
+}
+
+// The token of an internal request would work for the whole API.
+func TestHandlersDoNotSeeTheToken(t *testing.T) {
+	e := startCustom(t)
+	c := e.as("/mcp/admin", e.admin)
+	for name, args := range map[string]map[string]any{"misbehave": {"how": "headers"}, "search": nil} {
+		got, ok := c.call(name, args)
+		if !ok || strings.Contains(got, "eyJ") || strings.Contains(strings.ToLower(got), "authorization\"") || !strings.Contains(got, "user_agent") {
+			t.Errorf("%s: %s", name, got)
+		}
+	}
+}
+
 func TestRouteTools(t *testing.T) {
 	e := startCustom(t)
 	c := e.as("/mcp", e.user)
@@ -270,6 +302,8 @@ func TestRouteTools(t *testing.T) {
 	for _, id := range []string{"", ".", "..", "a/b", "../../mcp/keys", "a%2Fb", "a?b", "a#b", `a\b`} {
 		c.refused("order", map[string]any{"id": id})
 	}
+	// This value selects a more specific route, which is not a tool.
+	c.refused("order", map[string]any{"id": "everything"})
 	c.refused("order", map[string]any{"id": "x", "price": 1})
 	q, _ := c.must("search", map[string]any{"q": "a&b=c", "max": 1.5})["query"].(map[string]any)
 	if q["q"] != "a&b=c" || q["max"] != "1.5" {

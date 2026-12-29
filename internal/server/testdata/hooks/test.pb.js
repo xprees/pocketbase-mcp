@@ -33,6 +33,7 @@ mcpTool({
     case "loop": while (true) {}
     case "text": return e.string(200, "plain text")
     case "list": return e.json(200, [1, 2])
+    case "headers": return e.json(200, { all: e.requestInfo().headers, one: e.request.header.get("Authorization") })
     case "nothing": return e.noContent(204)
     case "large": return e.string(200, "x".repeat(2 << 20))
   }
@@ -86,7 +87,8 @@ mcpResource({
 }, (e) => e.string(200, "Ship it"))
 
 routerAdd("POST", "/api/shop/{id}/order", (e) => e.json(200, { id: e.request.pathValue("id"), body: e.requestInfo().body, by: e.auth.id }), $apis.requireAuth())
-routerAdd("GET", "/api/shop/search", (e) => e.json(200, { query: e.requestInfo().query }))
+routerAdd("POST", "/api/shop/everything/order", (e) => e.json(200, { id: "a different route" }))
+routerAdd("GET", "/api/shop/search", (e) => e.json(200, { query: e.requestInfo().query, headers: e.requestInfo().headers }))
 
 cronAdd("writeLog", "0 0 1 1 *", () => {
   const log = new Record($app.findCollectionByNameOrId("logs"))

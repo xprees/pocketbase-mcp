@@ -12,6 +12,13 @@
       "description": "Public origin without a path. HTTPS, except on localhost.",
       "pattern": "^(https://[^/?#@]+|http://(localhost|127\\.0\\.0\\.1)(:[0-9]+)?)$"
     },
+    "auditDays": {
+      "type": "integer",
+      "description": "How many days the audit log is kept.",
+      "minimum": 1,
+      "maximum": 3650,
+      "default": 30
+    },
     "profiles": {
       "type": "object",
       "minProperties": 1,
@@ -29,6 +36,13 @@
         "authCollection": {
           "description": "Whose records may connect. API rules do not apply to _superusers, so the whitelist is their only limit.",
           "anyOf": [{ "$ref": "#/$defs/collectionName" }, { "const": "_superusers" }]
+        },
+        "rateLimit": {
+          "type": "integer",
+          "description": "How many requests one app or API key may send per minute.",
+          "minimum": 1,
+          "maximum": 10000,
+          "default": 120
         },
         "auth": {
           "type": "object",

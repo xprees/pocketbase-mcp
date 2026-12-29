@@ -29,6 +29,7 @@ func (s *Set) tool(x *exposed, col *core.Collection, op config.Operation) tool.T
 	t := tool.Tool{
 		Name:        string(op) + "_" + x.name,
 		Scope:       config.WriteScope(x.name),
+		Collection:  x.name,
 		Annotations: &mcp.ToolAnnotations{OpenWorldHint: &no, DestructiveHint: &no},
 	}
 	id := map[string]any{"type": "string", "description": "Record ID", "minLength": 1, "maxLength": 200, "pattern": `^[^/.\s][^/\s]*$`}

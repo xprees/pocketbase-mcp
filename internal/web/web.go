@@ -14,11 +14,14 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 
 	"ganigeorgiev.com/pocketbase/pocketbase/apis"
 	"ganigeorgiev.com/pocketbase/pocketbase/core"
 	"ganigeorgiev.com/pocketbase/pocketbase/tools/router"
+	"golang.org/x/net/idna"
 
 	"github.com/xprees/pocketbase-mcp/internal/oauth"
 )
@@ -284,13 +287,38 @@ func (u *UI) render(w http.ResponseWriter, status int, page, formTarget string, 
 func host(address string) string {
 	u, err := url.Parse(address)
 	if err != nil {
-		return address
+		return "an unreadable address"
 	}
-	if u.Host == "" {
-		return u.Scheme + ":" // an app's own scheme, such as com.example.app:
+	if u.Scheme != "http" && u.Scheme != "https" {
+		// An app's own scheme, such as com.example.app: What follows it can look
+		// like another website.
+		return u.Scheme + ":"
 	}
-	return u.Host
+	if plain, ok := plainHost(u); ok {
+		return plain
+	}
+	return strconv.QuoteToASCII(u.Host)
 }
+
+// plainHost writes a host without letters that only look like others.
+func plainHost(u *url.URL) (string, bool) {
+	name, err := idna.Lookup.ToASCII(u.Hostname())
+	if err != nil || name == "" {
+		name = u.Hostname() // such as an IPv6 address
+	}
+	if !hostPattern.MatchString(name) {
+		return "", false
+	}
+	if strings.Contains(name, ":") {
+		name = "[" + name + "]"
+	}
+	if port := u.Port(); port != "" {
+		name += ":" + port
+	}
+	return name, true
+}
+
+var hostPattern = regexp.MustCompile(`^[A-Za-z0-9._:-]+$`)
 
 // formTarget returns the CSP source for a redirect address. Browsers apply
 // form-action to the redirect after a form is sent, so it has to be listed.
@@ -299,8 +327,13 @@ func formTarget(address string) string {
 	if err != nil {
 		return ""
 	}
-	if u.Scheme == "http" || u.Scheme == "https" {
-		return u.Scheme + "://" + u.Host
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return u.Scheme + ":"
 	}
-	return u.Scheme + ":"
+	// Anything else could add to the policy.
+	plain, ok := plainHost(u)
+	if !ok {
+		return ""
+	}
+	return u.Scheme + "://" + plain
 }

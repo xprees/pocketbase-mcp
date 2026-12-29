@@ -17,15 +17,21 @@ import (
 	"sync/atomic"
 	"time"
 
+	"ganigeorgiev.com/pocketbase/pocketbase/apis"
 	"ganigeorgiev.com/pocketbase/pocketbase/core"
+	"ganigeorgiev.com/pocketbase/pocketbase/tools/hook"
 )
 
 const (
 	defaultTimeout = 30 * time.Second
 	maxResponse    = 1 << 20
+	tokenLifetime  = time.Minute
 )
 
-type contextKey struct{}
+type (
+	contextKey struct{}
+	patternKey struct{}
+)
 
 // Internal marks a request to a route that only the MCP server may call. A
 // request from outside cannot have it, because it lives in the Go context.
@@ -53,6 +59,28 @@ func New(app core.App) *Dispatcher { return &Dispatcher{app: app} }
 // SetHandler must be called once the router is built.
 func (d *Dispatcher) SetHandler(h http.Handler) { d.handler.Store(&h) }
 
+// Middleware must be bound to the whole router. For our own requests it hides the
+// token from every hook and handler, which could otherwise log or return it, and
+// checks that the expected route answers.
+func (d *Dispatcher) Middleware() *hook.Handler[*core.RequestEvent] {
+	return &hook.Handler[*core.RequestEvent]{
+		Id: "mcpDispatch",
+		// Right after PocketBase has loaded the account and checked its address.
+		Priority: apis.DefaultSuperuserIPsWhitelistMiddlewarePriority + 1,
+		Func: func(e *core.RequestEvent) error {
+			pattern, ours := e.Request.Context().Value(patternKey{}).(string)
+			if !ours {
+				return e.Next()
+			}
+			e.Request.Header.Del("Authorization")
+			if pattern != "" && e.Request.Pattern != pattern {
+				return e.NotFoundError("", nil)
+			}
+			return e.Next()
+		},
+	}
+}
+
 // Request is one internal call.
 type Request struct {
 	Account  *core.Record
@@ -63,6 +91,10 @@ type Request struct {
 	Body     any
 	Timeout  time.Duration // default 30 seconds
 	Internal *Internal
+
+	// Pattern is the route that must answer, such as "GET /api/shop/{id}". Without
+	// it, a parameter could select a more specific route.
+	Pattern string
 }
 
 // Do returns the status and the JSON body.
@@ -81,6 +113,7 @@ func (d *Dispatcher) Do(ctx context.Context, in Request) (int, []byte, error) {
 	timeout := cmp.Or(in.Timeout, defaultTimeout)
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
+	ctx = context.WithValue(ctx, patternKey{}, in.Pattern)
 	if in.Internal != nil {
 		ctx = context.WithValue(ctx, contextKey{}, in.Internal)
 	}
@@ -103,8 +136,9 @@ func (d *Dispatcher) Do(ctx context.Context, in Request) (int, []byte, error) {
 		}
 	}
 
-	// This token never leaves the server.
-	token, err := in.Account.NewStaticAuthToken(timeout)
+	// This token never leaves the server. Middleware removes it as soon as
+	// PocketBase has read it, so it only has to be valid for a moment.
+	token, err := in.Account.NewStaticAuthToken(tokenLifetime)
 	if err != nil {
 		return 0, nil, err
 	}

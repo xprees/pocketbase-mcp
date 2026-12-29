@@ -92,24 +92,48 @@ func (s store) newRecord(collection string) (*core.Record, error) {
 	return core.NewRecord(c), nil
 }
 
+// Limits on what is stored, because strangers and apps cause it.
+const (
+	maxSessions     = 5000
+	maxClients      = 1000
+	maxClientDoc    = 16 << 10
+	maxGrants       = 50   // for each account
+	maxAccessTokens = 100  // for each grant. They last minutes
+	maxUsedRefresh  = 5000 // for each grant. An app makes about 3000 in 30 days
+)
+
+// trim deletes the oldest rows beyond keep. The rows are found by their order of
+// creation. Tokens of a deleted grant do not work, and cleanup removes them.
+func (s store) trim(collection string, keep int64, where dbx.Expression) error {
+	old := s.app.DB().Select("id").From(collection).Where(where).OrderBy("_rowid_ DESC").Limit(-1).Offset(keep)
+	query := old.Build()
+	_, err := s.app.DB().NewQuery("DELETE FROM {{" + collection + "}} WHERE [[id]] IN (" + query.SQL() + ")").Bind(query.Params()).Execute()
+	return err
+}
+
 // Sessions: a consent page that is open in a browser.
 
 func (s store) SaveSession(_ context.Context, a *goidc.AuthnSession) error {
 	key := hash(a.ID)
 	if a.Status != goidc.StatusPending {
-		// Finished, so it must not be usable again.
-		r, err := s.find(migrations.OAuthSessions, "hash", key)
-		if errors.Is(err, goidc.ErrNotFound) {
-			return nil
-		}
+		// Finished, so it must not be usable again. Of two simultaneous approvals,
+		// only one finds the row.
+		res, err := s.app.DB().Delete(migrations.OAuthSessions, dbx.HashExp{"hash": key}).Execute()
 		if err != nil {
 			return err
 		}
-		return s.app.Delete(r)
+		n, err := res.RowsAffected()
+		if err == nil && n == 0 && a.Status == goidc.StatusSuccess {
+			return goidc.WrapError(goidc.ErrorCodeInvalidRequest, "this page was already used", errors.New("the session was finished by another request"))
+		}
+		return err
 	}
 	doc := *a
 	doc.ID = ""
-	return s.upsert(migrations.OAuthSessions, key, map[string]any{"expires": a.ExpiresAt, "doc": doc})
+	if err := s.upsert(migrations.OAuthSessions, key, map[string]any{"expires": a.ExpiresAt, "doc": doc}); err != nil {
+		return err
+	}
+	return s.trim(migrations.OAuthSessions, maxSessions, nil)
 }
 
 func (s store) Session(_ context.Context, id string) (*goidc.AuthnSession, error) {
@@ -130,7 +154,17 @@ func (s store) Session(_ context.Context, id string) (*goidc.AuthnSession, error
 func (s store) SaveClient(ctx context.Context, c *goidc.Client) error {
 	doc := *c
 	doc.RedirectURIs = withoutLoopbackPort(ctx, c.RedirectURIs)
-	return s.upsert(migrations.OAuthClients, hash(c.ID), map[string]any{"clientId": c.ID, "expires": c.ExpiresAt, "doc": doc})
+	raw, err := json.Marshal(doc)
+	if err != nil {
+		return err
+	}
+	if len(raw) > maxClientDoc {
+		return goidc.WrapError(goidc.ErrorCodeInvalidClient, "the app's document is too large", fmt.Errorf("it has %d bytes", len(raw)))
+	}
+	if err := s.upsert(migrations.OAuthClients, hash(c.ID), map[string]any{"clientId": c.ID, "expires": c.ExpiresAt, "doc": types.JSONRaw(raw)}); err != nil {
+		return err
+	}
+	return s.trim(migrations.OAuthClients, maxClients, nil)
 }
 
 func (s store) Client(ctx context.Context, id string) (*goidc.Client, error) {
@@ -163,9 +197,13 @@ func (s store) SaveToken(_ context.Context, t *goidc.Token) error {
 		if err != nil {
 			return err
 		}
-		return s.upsert(migrations.OAuthTokens, hash(t.ID), map[string]any{
+		err = s.upsert(migrations.OAuthTokens, hash(t.ID), map[string]any{
 			"kind": kindAccess, "grant": t.GrantID, "expires": t.ExpiresAt, "doc": doc,
 		})
+		if err != nil {
+			return err
+		}
+		return s.trim(migrations.OAuthTokens, maxAccessTokens, dbx.HashExp{"grant": t.GrantID, "kind": kindAccess})
 	})
 }
 
@@ -220,7 +258,10 @@ func (s store) SaveGrant(_ context.Context, g *goidc.Grant) error {
 			"codeHash": hash(g.AuthCode), "refreshHash": hash(g.RefreshToken), "tokenKeyHash": str(keyTokenKey),
 			"version": 1, "expires": expires, "doc": doc,
 		})
-		return s.app.Save(r)
+		if err := s.app.Save(r); err != nil {
+			return err
+		}
+		return s.trim(migrations.OAuthGrants, maxGrants, dbx.HashExp{"collectionRef": str(keyCollection), "recordRef": g.Subject})
 	}
 
 	raw, err := json.Marshal(doc)
@@ -249,6 +290,9 @@ func (s store) SaveGrant(_ context.Context, g *goidc.Grant) error {
 				err := s.upsert(migrations.OAuthTokens, used, map[string]any{
 					"kind": kindUsedRefresh, "grant": g.ID, "expires": expires, "doc": nil,
 				})
+				if err == nil {
+					err = s.trim(migrations.OAuthTokens, maxUsedRefresh, dbx.HashExp{"grant": g.ID, "kind": kindUsedRefresh})
+				}
 				if err != nil {
 					return err
 				}

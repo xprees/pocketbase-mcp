@@ -13,10 +13,19 @@ updates:
     schedule:
       interval: weekly
 
-  - package-ecosystem: gomod
-    directory: /
+  - package-ecosystem: npm
+    directory: /e2e
     schedule:
       interval: weekly
+
+  - package-ecosystem: gomod
+    # The example uses the module in the root, so both change together.
+    directories: [/, /examples/go-tools]
+    schedule:
+      interval: weekly
+    groups:
+      go:
+        patterns: ["*"]
     ignore:
       # The Nightly workflow updates PocketBase.
       - dependency-name: ganigeorgiev.com/pocketbase/pocketbase

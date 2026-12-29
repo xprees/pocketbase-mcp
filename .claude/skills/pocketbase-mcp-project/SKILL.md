@@ -83,6 +83,8 @@ profiles:
 | Key | Meaning |
 |---|---|
 | `publicUrl` | Public HTTPS origin, without a path. Plain HTTP only for localhost. The environment variable `MCP_PUBLIC_URL` replaces it, for example on staging |
+| `auditDays` | How long the audit log is kept. Default: 30 |
+| `rateLimit` | Requests per minute for each app or key of the profile. Default: 120 |
 | `path` | MCP path of the profile. Unique, starts with `/mcp` |
 | `authCollection` | The one collection whose records may connect. Used by only one profile |
 | `auth.cimd` | OAuth sign-in with Client ID Metadata Documents |
@@ -122,6 +124,7 @@ For admins who must stay limited by API rules, create a normal auth collection s
   - On the server: `/pb/pocketbase mcp keys create --profile users --account ada@example.com --name laptop`. `mcp keys list` and `mcp keys revoke ID` exist too. Add `--encryptionEnv=PB_ENCRYPTION_KEY` if the server uses it.
 - A changed password ends the account's apps and keys. So does an `authRule` that no longer lets the account sign in. The rule is checked without a request body, so it should depend only on the account's own fields.
 - `GET /api/mcp/connections` lists the signed-in account's apps and keys, and `DELETE /api/mcp/connections/{id}` revokes one. They need a normal PocketBase sign-in.
+- To see what an app did, look at the collection `_mcpAudit` in the dashboard: account, app, tool, record, outcome and time. Inputs and results are not kept.
 - Superusers use `/api/mcp/admin/connections` for all accounts, with the optional filters `profile`, `account` and `app`.
 
 ## Upgrade
@@ -151,6 +154,7 @@ Run these and report real results. Say which were not run.
 | Server does not start | `mcp.yaml` is missing or invalid. Read the log |
 | Cannot write to `pb_data` | The volume is not writable for user 10001 |
 | 403 "origin not allowed" | A web page on another domain calls the MCP endpoint. Only `publicUrl` itself may |
+| "Too many requests" | The app passed `rateLimit`, or PocketBase's own limit for its address. Raise `rateLimit` only if normal use needs it |
 | Tool missing from the client | Not listed in that profile, or the connection was made before its scope existed. Reconnect, or create a new key |
 | Sign-in works, then calls get 401 | `publicUrl` or `path` differs from the URL the client uses |
 | A superuser signs in, then tools fail | PocketBase limits superusers to certain IP addresses, and the AI app calls from its own |

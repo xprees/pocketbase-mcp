@@ -28,6 +28,8 @@ The owner approved these. Do not relax one without asking.
 - Since v0.42.0 the `pbRejectUnknownToken` middleware returns 401 for tokens PocketBase did not issue. Unbind it on the MCP paths only, with `apis.DefaultRejectUnknownTokenMiddlewareId`, and authenticate every request in the handler.
 - `github.com/luikyv/go-oidc` (MIT, v0.27.0) is the OAuth server. Its CIMD support is marked experimental. Only `internal/oauth/oidc` may import it; everything else uses `oauth.AuthServer`. Run `oauthtest` on every update.
 - Its `Introspect` also accepts refresh tokens, and it fetches `sector_identifier_uri` from a client document without its own address check. The adapter covers both, and tests guard them.
+- The MCP SDK logs a session for every request at the info level. `internal/server/log.go` drops those.
+- A binary in the temp directory starts in dev mode, which prints every SQL query. Use `--dev=false` in tests and measurements.
 - The MCP SDK runs tool handlers in their own goroutine. A panic there stops the whole server, so `internal/server` recovers from it.
 - Go's regular expressions have no lookahead, so `mcp.schema.json` must not use it.
 - `Any("/mcp")` conflicts with the static file route and stops startup. Register each method separately.
@@ -57,6 +59,9 @@ Test each stage before the next.
 - Consent page: match `resource` to a profile and refuse unknown ones. Accept sign-in only from that profile's collection. Show the redirect host and send `Content-Security-Policy: frame-ancestors 'none'`.
 - Pages come from `internal/web`. Projects override them with `mcp_ui`, so the keys in `consentData` and `ConnectionsPage.data`, the `--mcp-*` variables, the `mcp-*` class names and the `head`, `signin-form` and `connections` partials are a public contract: add to them, but do not rename or remove. Put new sign-in methods inside `signin-fields` and `signin-script`, which both forms use, so custom pages get them without changes. Security headers and the startup check stay in Go.
 - Accept only tokens from a real sign-in (`auth.FromSignIn`) when a connection or key is created. A token from the impersonate endpoint must not become a longer-lived one.
+- Strangers can call `/authorize`, which stores rows and fetches their document. Keep its limits: query length, requests per address, requests at once, document size and rows per table.
+- Nothing before the approval may redirect to the app. The library does that for errors, so `noRedirect` shows them on our page instead. Otherwise anyone can use the server as an open redirect.
+- Show only the scheme of an app address such as `com.example.app://claude.ai`, and write other hosts in ASCII. Put nothing from an address into the security policy without checking its characters.
 - Social sign-in uses PocketBase's realtime connection, not the link between the two windows, because providers may cut it.
 - Every 401 carries `WWW-Authenticate` with the `resource_metadata` URL of that path.
 - Check the `Origin` header on the MCP paths.
@@ -65,7 +70,7 @@ Test each stage before the next.
 
 ## Record tools
 
-- `app.Save()` skips API rules and request hooks. Use PocketBase's record API as the caller, preferably inside the process, with a short-lived token. Never return or log that token.
+- `app.Save()` skips API rules and request hooks. Use PocketBase's record API as the caller, preferably inside the process, with a short-lived token. Never return or log that token. `dispatch.Middleware` removes it from the request before any hook or handler of the project runs; keep it bound to the whole router.
 - Enforce operations, fields and scopes in the MCP layer on every call. For `_superusers` this is the only barrier.
 - Refuse hidden fields in filters, sorts and expands, not only in results. Their values can be worked out from which records match.
 - An `expand` must not reach a collection outside the profile's whitelist. Filters that follow relations need the same check.
@@ -125,13 +130,17 @@ Return id, type, profile, app or key name, scopes, created, last used, and for k
 
 ## Audit log
 
-Log profile, caller, app or key, tool, collection, record ID, result and time. Do not log tokens, secrets, hidden values or full inputs.
+`internal/audit` logs profile, caller, app or key, tool or resource, collection, record ID, outcome and time in `_mcpAudit`. `internal/server/watch.go` sees every message, so calls of unknown tools are logged too. Do not log tokens, secrets, hidden values, inputs or error texts.
+
+- Entries are written in groups every two seconds, so calls do not wait. A crash can lose the last ones.
+- Only the first refusal per minute by the rate limit is logged, or a client could fill the disk.
+- The rate limit lives in memory. A restart resets it, which is fine with one container.
 
 ## Releases
 
 - Tags are `vPOCKETBASE-REVISION` in git and `POCKETBASE-REVISION` for the image, such as `0.43.3-1`. Never reuse or move one.
 - **Nightly** moves to new PocketBase versions. **Release** publishes our own changes. Do not push images by hand.
-- `scripts/check.sh` and `scripts/smoke.sh` decide whether an image may be published. Extend them with new features. Never skip or weaken one to get a release out.
+- `scripts/check.sh`, `e2e.sh`, `smoke.sh` and `upgrade.sh` decide whether an image may be published. Extend them with new features. Never skip or weaken one to get a release out.
 - When Nightly opens an issue: read the failed job, read PocketBase's changelog, fix the code on a branch with the new version in `go.mod`, merge, then run Release.
 - If only the publish job failed, the next night finishes it, or re-run the failed job.
 - When the scan finds a vulnerability, update the base image or Go version, then run Release.
@@ -156,5 +165,5 @@ Automate these. Report real results and say which were not run.
 - [ ] Built-in cron jobs are refused, and a job cannot run twice at once
 - [ ] One account cannot read another's job
 - [ ] Invalid configs stop startup with a clear message
-- [ ] An upgrade from the previous image works on its existing `pb_data`
+- [ ] An upgrade from the previous image works on its existing `pb_data`, and so does one from `testdata/saved`
 - [ ] `scripts/smoke.sh` passes on both CPU types

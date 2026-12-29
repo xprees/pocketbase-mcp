@@ -63,7 +63,8 @@ type Account struct {
 	ID         string `json:"id"`
 }
 
-// Mount adds the endpoints. They accept only PocketBase sign-ins: PocketBase
+// Mount adds the endpoints. They accept any PocketBase token, also one from the
+// impersonate endpoint, because they only show and end connections. PocketBase
 // does not know our keys and tokens.
 func (c *Connections) Mount(r *router.Router[*core.RequestEvent]) {
 	r.GET(path, func(e *core.RequestEvent) error {
