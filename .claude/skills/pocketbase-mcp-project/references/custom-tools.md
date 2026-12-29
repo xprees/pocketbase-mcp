@@ -50,6 +50,16 @@ mcpTool({
 
 Then add `publish_post` under `tools` of each profile that should have it.
 
+| Option | Meaning |
+|---|---|
+| `name` | `a-z`, `0-9` and `_`. Unique across tools, jobs and resources |
+| `description`, `scope` | Required. A scope looks like `posts:write` |
+| `input` | JSON Schema of type `object`. Unknown properties are refused unless it sets `additionalProperties` |
+| `readOnly`, `destructive` | Hints for the client. Both default to false |
+| `timeoutSeconds` | Default 30, at most 120. The handler is then stopped, except inside a call such as `$http.send` or a query, which ends first |
+
+Return JSON with `e.json`, or text with `e.string`, up to 1 MB. The client sees the message of `BadRequestError`, `NotFoundError` and similar. For any other error it sees only that something went wrong; the details are in the dashboard's logs.
+
 A tool may change a field that is read-only in `mcp.yaml`, as this one does with `status`. That is useful: the client can change it only through your checks.
 
 Limits of PocketBase's JS runtime:
@@ -77,15 +87,39 @@ mcpJob({
 })
 ```
 
-List `import_products` under `tools`. The tool returns a job ID at once. The built-in `get_job_status` tool reports progress, result or error, and only to the account that started the job. The same job does not run twice at once. Write jobs so that a second run after a crash is safe.
+List `import_products` under `tools`. The tool returns a job ID at once. The built-in `get_job_status` tool reports progress, result or error, and only to the account that started the job, in the same profile. You do not list it.
+
+- The same job does not run twice at once, whoever starts it.
+- A job may run for one hour. `timeoutSeconds` changes that, up to 86400.
+- A restart ends running jobs, and marks them as failed. Write jobs so that a second run is safe.
+- Finished jobs are kept for 7 days, in the superuser-only collection `_mcpJobs`.
+- `job.progress` also works inside a transaction.
 
 ## Cron jobs
 
-Use the ID given to `cronAdd`. A cron job takes no input, does not know the caller, and returns no result; the client learns only that it started. If any of that matters, use a job. Move shared work into a `require`d file so the schedule and the job can both use it. Built-in jobs, whose IDs start with `__pb`, cannot be exposed.
+Use the ID given to `cronAdd`. A cron job takes no input, does not know the caller, and returns no result; the client learns only that it started. If any of that matters, use a job. Move shared work into a `require`d file so the schedule and the job can both use it. While a run that a client started is still going, a second start is refused. Built-in jobs, whose IDs start with `__`, cannot be exposed.
 
 ## Existing routes
 
-A route tool calls the endpoint as the signed-in caller. The endpoint stays reachable outside MCP too, so it needs its own checks: require auth and verify access inside it. Give the tool an `input` schema in `mcp.yaml` if the route takes a body.
+A route tool calls the endpoint as the signed-in caller. The endpoint stays reachable outside MCP too, so it needs its own checks: require auth and verify access inside it. Give the tool an `input` schema in `mcp.yaml` if the route takes input:
+
+```yaml
+- name: refund_order
+  description: Refund an order. Fails if it is older than 30 days.
+  route: POST /api/shop/orders/{id}/refund
+  scope: orders:refund
+  destructive: true
+  input:
+    type: object
+    properties:
+      id: { type: string, description: Order ID }
+      reason: { type: string, maxLength: 200 }
+    required: [id, reason]
+```
+
+- Write the path exactly as in `routerAdd`. The server does not start if the route is missing.
+- Each `{parameter}` must be a required input. The other inputs become the JSON body, or the query of a `GET` or `DELETE` request.
+- PocketBase's own endpoints, such as `/api/collections`, and those of the MCP server are refused. Whitelist the collection instead.
 
 ## Go tools
 
@@ -104,17 +138,16 @@ import (
 
 func main() {
 	app := pocketbase.New()
-	srv := pbmcp.MustRegister(app, pbmcp.Config{File: "/pb/mcp.yaml"})
+	srv := pbmcp.MustRegister(app, pbmcp.Config{})
 
 	srv.AddTool(pbmcp.Tool{
 		Name:        "publish_post",
 		Description: "Publish a draft post by its ID.",
 		Scope:       "posts:write",
 		Input: map[string]any{
-			"type":                 "object",
-			"properties":           map[string]any{"id": map[string]any{"type": "string"}},
-			"required":             []string{"id"},
-			"additionalProperties": false,
+			"type":       "object",
+			"properties": map[string]any{"id": map[string]any{"type": "string"}},
+			"required":   []string{"id"},
 		},
 		Handler: func(c *pbmcp.Call) (any, error) {
 			post, err := c.App.FindRecordById("posts", c.String("id"))
@@ -159,8 +192,11 @@ COPY pb_hooks /pb/pb_hooks
 ```
 
 - Use the same module version as the image tag: image `0.43.3-1` is module `v0.43.3-1`.
-- `MustRegister` also sets up JS hooks and migrations, so JS and Go tools work together. Check this in the module's docs, and do not register `jsvm` twice.
-- Use `srv.AddJob` for slow work.
+- `MustRegister` also sets up JS hooks and migrations, so JS and Go tools work together. Do not register `jsvm` or `migratecmd` again.
+- Call the `Add` methods before `app.Start()`. They panic on a mistake, such as a name that is already used.
+- Use `srv.AddJob` for slow work. Report progress with `c.Progress(40, "Downloading")`, and stop when `c.Context` ends: Go code cannot be stopped from outside.
+- Return errors from PocketBase's `apis` package for messages that the client may read.
+- `examples/go-tools` in the image's repository is a complete project with a test.
 - Go tools need the same entry under `tools` in `mcp.yaml`. A name can be defined only once across JS and Go.
 - Normal Go hooks, such as `app.OnRecordAfterUpdateSuccess()`, also run for MCP edits.
 
@@ -186,6 +222,8 @@ COPY pb_hooks /pb/pb_hooks
 | Symptom | Likely cause |
 |---|---|
 | `mcpTool is not defined` | Stock PocketBase, or an image version without it |
+| "use it at the top level of a .pb.js file" | `mcpTool` is called inside a handler or a migration |
+| A route tool stops startup | The path differs from the one in `routerAdd`, including parameter names |
 | A variable or function is undefined in a handler | Defined outside the handler. Use `require` inside it |
 | Hook file ignored | Its name does not end in `.pb.js`, or it is not in `/pb/pb_hooks` |
 | Startup fails with an unknown tool | `mcp.yaml` lists a name that no hook or Go code defines |

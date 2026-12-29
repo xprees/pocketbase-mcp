@@ -19,6 +19,7 @@ import (
 	"ganigeorgiev.com/pocketbase/pocketbase/core"
 	"github.com/google/jsonschema-go/jsonschema"
 	mcpauth "github.com/modelcontextprotocol/go-sdk/auth"
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/modelcontextprotocol/go-sdk/oauthex"
 
@@ -26,6 +27,7 @@ import (
 	"github.com/xprees/pocketbase-mcp/internal/auth"
 	"github.com/xprees/pocketbase-mcp/internal/config"
 	"github.com/xprees/pocketbase-mcp/internal/connections"
+	"github.com/xprees/pocketbase-mcp/internal/custom"
 	"github.com/xprees/pocketbase-mcp/internal/dispatch"
 	"github.com/xprees/pocketbase-mcp/internal/oauth"
 	"github.com/xprees/pocketbase-mcp/internal/oauth/oidc"
@@ -40,13 +42,17 @@ const metadataPrefix = "/.well-known/oauth-protected-resource"
 func ConfigPath(app core.App) string { return filepath.Join(app.DataDir(), "..", "mcp.yaml") }
 
 // Load reads the config. MCP_PUBLIC_URL replaces publicUrl, so that one image can
-// run on staging and in production. It does not look at the database yet.
-func Load(path string, schema []byte) (*config.Config, error) {
+// run on staging and in production. reg has what is defined in code. Load does not
+// look at the database yet.
+func Load(path string, schema []byte, reg *custom.Registry) (*config.Config, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("the MCP server needs a config file: %w", err)
 	}
 	cfg, err := config.Parse(raw, schema, os.Getenv("MCP_PUBLIC_URL"))
+	if err == nil {
+		err = reg.Resolve(cfg)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", filepath.Base(path), err)
 	}
@@ -59,18 +65,28 @@ type server struct {
 	keys       *apikeys.Keys
 	oauth      oauth.AuthServer // nil when no profile uses it
 	dispatcher *dispatch.Dispatcher
+	registry   *custom.Registry
+	jobs       *custom.Jobs
+	crons      *custom.Crons
 }
 
 // Serve mounts the MCP server and then lets PocketBase start. It must run in
 // the OnServe hook, because by then the migrations are done.
-func Serve(e *core.ServeEvent, cfg *config.Config) error { return serve(e, cfg, nil) }
+func Serve(e *core.ServeEvent, cfg *config.Config, reg *custom.Registry) error {
+	return serve(e, cfg, reg, nil)
+}
 
 // serve takes the HTTP client that fetches client documents. nil is the real one.
-func serve(e *core.ServeEvent, cfg *config.Config, client *http.Client) error {
+func serve(e *core.ServeEvent, cfg *config.Config, reg *custom.Registry, client *http.Client) error {
 	if err := cfg.Check(e.App); err != nil {
 		return fmt.Errorf("mcp.yaml: %w", err)
 	}
-	s := &server{app: e.App, cfg: cfg, keys: apikeys.New(e.App, cfg), dispatcher: dispatch.New(e.App)}
+	s := &server{app: e.App, cfg: cfg, keys: apikeys.New(e.App, cfg), dispatcher: dispatch.New(e.App), registry: reg, crons: custom.NewCrons(e.App)}
+	var err error
+	if s.jobs, err = custom.NewJobs(e.App, s.dispatcher); err != nil {
+		return err
+	}
+	reg.Mount(e.Router)
 	ui, err := web.New(web.DefaultDir(s.app), s.app.IsDev())
 	if err != nil {
 		return err
@@ -90,6 +106,10 @@ func serve(e *core.ServeEvent, cfg *config.Config, client *http.Client) error {
 	}
 	if err := e.Next(); err != nil {
 		return err
+	}
+	// Only now have all hooks added their routes and cron jobs.
+	if err := custom.CheckRoutes(e, cfg); err != nil {
+		return fmt.Errorf("mcp.yaml: %w", err)
 	}
 	s.dispatcher.SetHandler(e.Server.Handler)
 	return nil
@@ -134,6 +154,11 @@ func (s *server) mountProfile(e *core.ServeEvent, p *config.Profile) error {
 		return err
 	}
 
+	extra, err := custom.New(s.app, s.dispatcher, s.registry, s.jobs, s.crons, p)
+	if err != nil {
+		return err
+	}
+
 	meta := &oauthex.ProtectedResourceMetadata{
 		Resource: s.cfg.Resource(p), ScopesSupported: p.Scopes(), BearerMethodsSupported: []string{"header"},
 	}
@@ -142,7 +167,7 @@ func (s *server) mountProfile(e *core.ServeEvent, p *config.Profile) error {
 	}
 	e.Router.GET(metadataPrefix+p.Path, apis.WrapStdHandler(mcpauth.ProtectedResourceMetadataHandler(meta)))
 
-	handler := mcp.NewStreamableHTTPHandler(func(r *http.Request) *mcp.Server { return s.build(p, set, r) }, &mcp.StreamableHTTPOptions{
+	handler := mcp.NewStreamableHTTPHandler(func(r *http.Request) *mcp.Server { return s.build(p, set, extra, r) }, &mcp.StreamableHTTPOptions{
 		Stateless: true,
 		Logger:    s.app.Logger(),
 		// It would refuse a reverse proxy on the same machine. checkOrigin and
@@ -229,14 +254,22 @@ func (s *server) caller(ctx context.Context, p *config.Profile, token string) (*
 	return caller, nil
 }
 
-// build makes the MCP server for one request, with only the tools that this
-// caller may use.
-func (s *server) build(p *config.Profile, set *records.Set, r *http.Request) *mcp.Server {
-	srv := mcp.NewServer(&mcp.Implementation{Name: "pocketbase-mcp", Title: p.Name, Version: version()}, &mcp.ServerOptions{
+// build makes the MCP server for one request, with only the tools and resources
+// that this caller may use.
+func (s *server) build(p *config.Profile, set *records.Set, extra *custom.Set, r *http.Request) *mcp.Server {
+	capabilities := &mcp.ServerCapabilities{Tools: &mcp.ToolCapabilities{}}
+	if extra.HasResources() {
+		capabilities.Resources = &mcp.ResourceCapabilities{}
+	}
+	srv := mcp.NewServer(&mcp.Implementation{Name: "pocketbase-mcp", Title: p.Name, Version: Version()}, &mcp.ServerOptions{
 		Logger:       s.app.Logger(),
-		Capabilities: &mcp.ServerCapabilities{Tools: &mcp.ToolCapabilities{}},
+		Capabilities: capabilities,
 		// Unset would mean "public", so a shared cache could mix up accounts.
-		SetCacheable: func(_ context.Context, _ mcp.Request, c *mcp.Cacheable) { c.CacheScope = "private" },
+		SetCacheable: func(_ context.Context, _ mcp.Request, c *mcp.Cacheable) {
+			if c.CacheScope == "" {
+				c.CacheScope = "private"
+			}
+		},
 	})
 	info := mcpauth.TokenInfoFromContext(r.Context())
 	if info == nil {
@@ -246,9 +279,16 @@ func (s *server) build(p *config.Profile, set *records.Set, r *http.Request) *mc
 	if !ok {
 		return srv
 	}
-	for _, t := range set.Tools() {
-		if caller.Has(t.Scope) {
-			srv.AddTool(&mcp.Tool{Name: t.Name, Description: t.Description, InputSchema: t.Input, Annotations: t.Annotations}, s.handler(t, caller, r))
+	tools := slices.DeleteFunc(set.Tools(), func(t tool.Tool) bool { return !caller.Has(t.Scope) })
+	for _, t := range append(tools, extra.Tools(caller)...) {
+		srv.AddTool(&mcp.Tool{Name: t.Name, Description: t.Description, InputSchema: t.Input, Annotations: t.Annotations}, s.handler(t, caller, r))
+	}
+	for _, res := range extra.Resources(caller) {
+		read := s.reader(res, caller, r)
+		if res.Template {
+			srv.AddResourceTemplate(&mcp.ResourceTemplate{Name: res.Name, Description: res.Description, URITemplate: res.URI, MIMEType: res.MIMEType}, read)
+		} else {
+			srv.AddResource(&mcp.Resource{Name: res.Name, Description: res.Description, URI: res.URI, MIMEType: res.MIMEType}, read)
 		}
 	}
 	return srv
@@ -282,11 +322,62 @@ func (s *server) handler(t tool.Tool, caller *auth.Caller, r *http.Request) mcp.
 		if err != nil {
 			return fail(err)
 		}
-		raw, err := json.Marshal(result)
+		text, isJSON, err := encode(result)
 		if err != nil {
 			return fail(err)
 		}
-		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: string(raw)}}, StructuredContent: json.RawMessage(raw)}, nil
+		out := &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: text}}}
+		if isJSON && strings.HasPrefix(text, "{") { // only objects are allowed there
+			out.StructuredContent = json.RawMessage(text)
+		}
+		return out, nil
+	}
+}
+
+func encode(result any) (text string, isJSON bool, err error) {
+	if text, ok := result.(string); ok {
+		return text, false, nil
+	}
+	raw, err := json.Marshal(result)
+	return string(raw), true, err
+}
+
+// reader is the same as handler, for a resource.
+func (s *server) reader(res tool.Resource, caller *auth.Caller, r *http.Request) mcp.ResourceHandler {
+	return func(ctx context.Context, req *mcp.ReadResourceRequest) (_ *mcp.ReadResourceResult, err error) {
+		defer func() {
+			if v := recover(); v != nil {
+				s.app.Logger().Error("An MCP resource panicked", "resource", res.Name, "panic", fmt.Sprint(v), "stack", string(debug.Stack()))
+				err = errors.New("internal error")
+			}
+		}()
+		fail := func(err error) (*mcp.ReadResourceResult, error) {
+			var known tool.Error
+			if errors.As(err, &known) {
+				return nil, &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: string(known)}
+			}
+			s.app.Logger().Error("An MCP resource failed", "resource", res.Name, "profile", caller.Profile, "error", err)
+			return nil, &jsonrpc.Error{Code: jsonrpc.CodeInternalError, Message: "Internal error."}
+		}
+		params, ok := res.Params(req.Params.URI)
+		if !ok {
+			return nil, mcp.ResourceNotFoundError(req.Params.URI)
+		}
+		if err := validateInput(res.Input, params); err != nil {
+			return fail(err)
+		}
+		result, err := res.Read(ctx, tool.Call{Caller: caller, HTTP: r, Input: params})
+		if err != nil {
+			return fail(err)
+		}
+		text, _, err := encode(result)
+		if err != nil {
+			return fail(err)
+		}
+		return &mcp.ReadResourceResult{
+			Cacheable: mcp.Cacheable{TTLMs: res.CacheSeconds * 1000, CacheScope: res.CacheScope},
+			Contents:  []*mcp.ResourceContents{{URI: req.Params.URI, MIMEType: res.MIMEType, Text: text}},
+		}, nil
 	}
 }
 
@@ -300,25 +391,30 @@ func parseInput(schema map[string]any, raw json.RawMessage) (map[string]any, err
 			input = map[string]any{}
 		}
 	}
+	return input, validateInput(schema, input)
+}
+
+func validateInput(schema, input map[string]any) error {
 	asJSON, err := json.Marshal(schema)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	s := &jsonschema.Schema{}
 	if err := json.Unmarshal(asJSON, s); err != nil {
-		return nil, err
+		return err
 	}
 	resolved, err := s.Resolve(nil)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	if err := resolved.Validate(input); err != nil {
-		return nil, tool.Error("Invalid arguments: " + err.Error())
+		return tool.Error("Invalid arguments: " + err.Error())
 	}
-	return input, nil
+	return nil
 }
 
-func version() string {
+// Version returns the version of this module, also when a project imports it.
+func Version() string {
 	const module = "github.com/xprees/pocketbase-mcp"
 	if info, ok := debug.ReadBuildInfo(); ok {
 		if info.Main.Path == module && info.Main.Version != "" {

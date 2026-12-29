@@ -2,7 +2,7 @@
 
 People see these pages when they connect an AI app: a consent page with a sign-in form, and an error page. A third page lists their connected apps and API keys. Make them look like the project's own app, so people recognise where they are typing their password.
 
-Put the files in `mcp_ui`, next to `pb_hooks`. In the image that is `/pb/mcp_ui`. Every file is optional, and a missing one uses the built-in version. Start from `examples/project/mcp_ui` in the image's repository.
+Put the files in `mcp_ui`, next to `pb_hooks`. In the image that is `/pb/mcp_ui`. Every file is optional, and a missing one uses the built-in version. Start from `assets/project/mcp_ui` in this skill.
 
 | File | Purpose |
 |---|---|

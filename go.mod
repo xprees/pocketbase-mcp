@@ -6,6 +6,7 @@ require (
 	ganigeorgiev.com/fexpr v0.7.0
 	ganigeorgiev.com/pocketbase/dbx v1.14.0
 	ganigeorgiev.com/pocketbase/pocketbase v0.43.3
+	github.com/dop251/goja v0.0.0-20261023121931-6ace4dde0b29
 	github.com/google/jsonschema-go v0.4.3
 	github.com/luikyv/go-oidc v0.27.0
 	github.com/modelcontextprotocol/go-sdk v1.9.1
@@ -20,7 +21,6 @@ require (
 	github.com/dlclark/regexp2/v2 v2.9.1 // indirect
 	github.com/domodwyer/mailyak/v3 v3.6.2 // indirect
 	github.com/dop251/base64dec v0.0.0-20231022112746-c6c9f9a96217 // indirect
-	github.com/dop251/goja v0.0.0-20261023121931-6ace4dde0b29 // indirect
 	github.com/dop251/goja_nodejs v0.0.0-20260212111938-1f56ff5bcf14 // indirect
 	github.com/dustin/go-humanize v1.1.0 // indirect
 	github.com/fatih/color v1.19.0 // indirect

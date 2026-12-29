@@ -66,12 +66,14 @@ func TestPublicURLFromTheEnvironment(t *testing.T) {
 }
 
 func TestExamplesParse(t *testing.T) {
-	raw, err := os.ReadFile("../../examples/minimal/mcp.yaml")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := config.Parse(raw, schema(t), ""); err != nil {
-		t.Error(err)
+	for _, name := range []string{"minimal", "basic"} {
+		raw, err := os.ReadFile("../../examples/" + name + "/mcp.yaml")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := config.Parse(raw, schema(t), ""); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
 	}
 }
 
@@ -105,6 +107,7 @@ func TestInvalid(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	const auth = "    auth: { apiKeys: true }"
 	for name, tt := range map[string]struct{ old, new, want string }{
 		"unknown top-level key":    {"version: 1", "version: 1\nunknownKey: 1", "unknownKey"},
 		"unknown nested key":       {"hiddenFields: [secret]", "hiddenFeilds: [secret]", "hiddenFeilds"},
@@ -120,8 +123,13 @@ func TestInvalid(t *testing.T) {
 		"path used twice":          {"/mcp/admin", "/mcp", "path"},
 		"collection used twice":    {"_superusers", "users", "authCollection"},
 		"profile written twice":    {"  admins:", "  users:", "users"},
-		"custom tools":             {"    auth: { apiKeys: true }", "    auth: { apiKeys: true }\n    tools: [x]", "profiles.users.tools"},
-		"resources":                {"    auth: { apiKeys: true }", "    auth: { apiKeys: true }\n    resources: [x]", "profiles.users.resources"},
+		"tool without a scope":     {auth, auth + "\n    tools: [{ name: x, description: x, cron: x }]", "scope"},
+		"route and cron":           {auth, auth + "\n    tools: [{ name: x, description: x, scope: 'a:b', cron: x, route: GET /x }]", "tools"},
+		"built-in cron job":        {auth, auth + "\n    tools: [{ name: x, description: x, scope: 'a:b', cron: __pbLogsCleanup__ }]", "cron"},
+		"unknown key of a tool":    {auth, auth + "\n    tools: [{ name: x, description: x, scope: 'a:b', cron: x, nope: 1 }]", "nope"},
+		"view that does not exist": {auth, auth + "\n    resources: [{ name: x, description: x, scope: 'a:b', view: nope }]", "profiles.users.resources.x.view"},
+		"view that is a table":     {auth, auth + "\n    resources: [{ name: x, description: x, scope: 'a:b', view: posts }]", "profiles.users.resources.x.view"},
+		"nothing exposed":          {"    collections:\n      posts: { operations: [delete] }", "    collections: {}", "profiles.admins"},
 		"missing collection":       {"posts: { operations: [delete] }", "nothing: { operations: [list] }", "profiles.admins.collections.nothing"},
 		"collection in wrong case": {"posts: { operations: [delete] }", "Posts: { operations: [list] }", "profiles.admins.collections.Posts"},
 		"system collection":        {"posts: { operations: [delete] }", "_superusers: { operations: [list] }", "collections"},

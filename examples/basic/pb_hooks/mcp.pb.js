@@ -1,5 +1,5 @@
 /// <reference path="../pb_data/types.d.ts" />
-// Proposed API. mcpTool, mcpJob and mcpResource are provided by this image, not by PocketBase.
+// mcpTool, mcpJob and mcpResource are provided by this image, not by PocketBase.
 // Each handler runs in isolation and cannot see variables from the top of this file.
 
 mcpTool({

@@ -1,6 +1,8 @@
 ---
 name: pocketbase-mcp-image
 description: Use when building, upgrading, testing, releasing or reviewing the PocketBase MCP base image, its Go module or its GitHub Actions. Covers OAuth with CIMD, API keys, profiles, connections, mcpTool and mcpJob. Not for projects that only use the image.
+metadata:
+  internal: true
 ---
 
 # Build and maintain the PocketBase MCP image
@@ -30,6 +32,8 @@ The owner approved these. Do not relax one without asking.
 - Go's regular expressions have no lookahead, so `mcp.schema.json` must not use it.
 - `Any("/mcp")` conflicts with the static file route and stops startup. Register each method separately.
 - `replace` in our `go.mod` does not reach projects that import our module. A fork would need its own module path.
+- The other two skills are installed with `npx skills add`, which skips this one because of `metadata.internal`. Their `assets` are links to `examples` and `mcp.schema.json`, so there is one copy of each.
+- `examples/go-tools` is a separate module. After a change in the root `go.mod`, run `go mod tidy` there too. `check.sh` tests it.
 - MCP revision 2026-07-28 prefers CIMD, deprecates DCR, removes protocol sessions, and requires `ttlMs` and `cacheScope` on list and resource results.
 
 ## Build order
@@ -71,26 +75,37 @@ Test each stage before the next.
 
 ### mcpTool in JS
 
-A prototype on v0.43.3 worked. Route tools stay as the fallback.
+`internal/custom/js.go` has it. PocketBase runs a handler from its source text in a pooled runtime, so the text is wrapped to call `__mcpCall`. That stops a handler whose time is up, and clears the stop signal before the runtime goes back to the pool.
 
 - Inject the function through the `jsvm` plugin's runtime init hook. Check that the hook exists in the pinned version.
 - Build it on `routerAdd`: register the metadata in Go and the handler as an internal route. PocketBase then handles isolation and runtime pooling.
-- The init hook may run once per runtime. Make registration safe to repeat, but fail on two different tools with one name.
+- The init hook runs once per runtime, but only the loading runtime has `routerAdd`. Anywhere else a definition is an error.
 - Refuse direct calls to these internal routes. Guard them with a private Go context value that only the MCP layer sets.
 - Validate input before calling the handler, and call it as the signed-in caller so `e.auth` is set.
 - A defined tool stays unreachable until a profile lists it.
 
 ### Go tools
 
-Expose `Register`, `MustRegister`, `AddTool`, `AddJob` and `AddResource`. Give handlers the app, caller, request info and validated input. Use the same registry and checks as JS.
+`custom.go` in the root has `AddTool`, `AddJob` and `AddResource`. They use the same internal routes. Give handlers the app, caller, request info and validated input. Use the same registry and checks as JS.
 
 ### Cron
 
-Trigger only listed jobs, from inside the server. Do not give the caller superuser rights. Refuse IDs that start with `__pb`. Refuse a second start while one started through MCP is running. Report only that the job started.
+Trigger only listed jobs, from inside the server. Do not give the caller superuser rights. Refuse IDs that start with `__`. Refuse a second start while one started through MCP is running. Report only that the job started.
 
 ### Jobs
 
-Store jobs in a superuser-only collection: name, owner, profile, input, state, progress, result, error, times. Return the ID at once. `get_job_status` returns only the caller's own jobs from the same profile. Allow one running copy of each job. On startup, mark jobs that were running as failed; do not restart them. Remove old jobs on a schedule.
+Store jobs in a superuser-only collection: name, owner, profile, state, progress, result, error, times. The input is not stored, because it may hold private data. Progress stays in memory while the job runs, because a write inside the job's own transaction would wait forever. Return the ID at once. `get_job_status` returns only the caller's own jobs from the same profile. Allow one running copy of each job. On startup, mark jobs that were running as failed; do not restart them. Remove old jobs on a schedule.
+
+### Routes
+
+A route tool may not reach PocketBase's own endpoints or ours. The list is `builtIn` in `internal/custom/route.go`: compare it with PocketBase's `apis/base.go` on every upgrade.
+
+### Resources
+
+- Views are read through the record API as the caller, so the view's rules apply. Only collections of type `view`.
+- List fixed addresses as resources, and those with parameters as templates. An unknown resource is error `-32602`.
+- `subscriptions/listen` is left out, and not advertised.
+- Take `ttlMs` and `cacheScope` from the definition. Never cache on the server across callers.
 
 ### All custom tools
 

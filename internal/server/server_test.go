@@ -19,11 +19,13 @@ import (
 	"ganigeorgiev.com/pocketbase/pocketbase/apis"
 	"ganigeorgiev.com/pocketbase/pocketbase/core"
 	_ "ganigeorgiev.com/pocketbase/pocketbase/migrations"
+	"ganigeorgiev.com/pocketbase/pocketbase/plugins/jsvm"
 	"ganigeorgiev.com/pocketbase/pocketbase/tools/types"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/xprees/pocketbase-mcp/internal/apikeys"
 	"github.com/xprees/pocketbase-mcp/internal/config"
+	"github.com/xprees/pocketbase-mcp/internal/custom"
 	"github.com/xprees/pocketbase-mcp/internal/migrations"
 	"github.com/xprees/pocketbase-mcp/internal/oauth"
 )
@@ -90,7 +92,10 @@ func (e *env) add(collection string, data map[string]any) *core.Record {
 func start(t *testing.T) *env { return startAt(t, "") }
 
 // startAt serves at the listener's own address when publicURL is "local".
-func startAt(t *testing.T, publicURL string) *env {
+func startAt(t *testing.T, publicURL string) *env { return startWith(t, publicURL, testConfig, "") }
+
+// startWith can use another config and load JS hooks.
+func startWith(t *testing.T, publicURL, configText, hooks string) *env {
 	t.Parallel()
 	e := &env{T: t}
 	ts := httptest.NewUnstartedServer(nil)
@@ -99,6 +104,10 @@ func startAt(t *testing.T, publicURL string) *env {
 		publicURL = e.url
 	}
 	e.app = core.NewBaseApp(core.BaseAppConfig{DataDir: t.TempDir()})
+	reg := custom.NewRegistry()
+	if hooks != "" {
+		e.ok(jsvm.Register(e.app, jsvm.Config{HooksDir: hooks, MigrationsDir: t.TempDir(), HooksPoolSize: 1, OnInit: reg.BindJS}))
+	}
 	e.ok(e.app.Bootstrap())
 	e.ok(e.app.RunAllMigrations())
 	t.Cleanup(func() { _ = e.app.ResetBootstrapState() })
@@ -141,6 +150,10 @@ func startAt(t *testing.T, publicURL string) *env {
 	e.user, e.other = account("users", "user@example.com"), account("users", "other@example.com")
 	e.staff = account("staff", "staff@example.com")
 	e.admin = account(core.CollectionNameSuperusers, "admin@example.com")
+	view := core.NewViewCollection("totals")
+	view.ViewQuery = "SELECT p.author AS id, p.author AS author, MAX(p.notes) AS note, COUNT(p.id) AS total FROM posts p GROUP BY p.author"
+	view.ListRule = types.Pointer("author = @request.auth.id")
+	e.ok(e.app.Save(view))
 	v, tag := e.add("vault", map[string]any{"code": "vault-secret"}), e.add("tags", map[string]any{"label": "tag-secret"})
 	post := func(author *core.Record, title string) *core.Record {
 		return e.add("posts", map[string]any{
@@ -152,14 +165,15 @@ func startAt(t *testing.T, publicURL string) *env {
 
 	schema, err := os.ReadFile("../../mcp.schema.json")
 	e.ok(err)
-	cfg, err := config.Parse([]byte(testConfig), schema, publicURL)
+	cfg, err := config.Parse([]byte(configText), schema, publicURL)
 	e.ok(err)
+	e.ok(reg.Resolve(cfg))
 	e.keys = apikeys.New(e.app, cfg)
 
 	r, err := apis.NewRouter(e.app)
 	e.ok(err)
 	ev := &core.ServeEvent{App: e.app, Router: r, Server: &http.Server{}}
-	e.app.OnServe().BindFunc(func(ev *core.ServeEvent) error { return serve(ev, cfg, &http.Client{Transport: clientDocument{}}) })
+	e.app.OnServe().BindFunc(func(ev *core.ServeEvent) error { return serve(ev, cfg, reg, &http.Client{Transport: clientDocument{}}) })
 	e.ok(e.app.OnServe().Trigger(ev, func(ev *core.ServeEvent) error {
 		ev.Server.Handler, err = ev.Router.BuildMux()
 		return err

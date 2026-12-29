@@ -1,4 +1,4 @@
-// Package app creates PocketBase the way every binary in this project needs it.
+// Package app sets PocketBase up the way every binary in this project needs it.
 package app
 
 import (
@@ -13,20 +13,21 @@ import (
 	"ganigeorgiev.com/pocketbase/pocketbase/plugins/jsvm"
 	"ganigeorgiev.com/pocketbase/pocketbase/plugins/migratecmd"
 	"ganigeorgiev.com/pocketbase/pocketbase/tools/hook"
+	"github.com/dop251/goja"
 
 	_ "github.com/xprees/pocketbase-mcp/internal/migrations"
 )
 
 const pocketbaseModule = "ganigeorgiev.com/pocketbase/pocketbase"
 
-// New returns PocketBase with JS hooks, JS migrations and the migrate command.
+// Setup adds JS hooks, JS migrations and the migrate command. onInit can add
+// functions to every JS runtime.
 //
 // Compared with the official binary it has no self-update command, and it does
 // not watch hook files or write migration files unless a flag asks for it.
-func New(imageVersion string) *pocketbase.PocketBase {
+func Setup(app *pocketbase.PocketBase, version string, onInit func(vm *goja.Runtime)) error {
 	pocketbase.Version = pocketbaseVersion()
-	app := pocketbase.New()
-	app.RootCmd.Version = pocketbase.Version + " (image " + imageVersion + ")"
+	app.RootCmd.Version = pocketbase.Version + " (" + version + ")"
 
 	var hooksDir, migrationsDir, publicDir string
 	var hooksWatch, automigrate, indexFallback bool
@@ -42,17 +43,24 @@ func New(imageVersion string) *pocketbase.PocketBase {
 	// The plugins need the values now. Mistakes are reported when the command runs.
 	_ = app.RootCmd.ParseFlags(os.Args[1:])
 
-	jsvm.MustRegister(app, jsvm.Config{
+	err := jsvm.Register(app, jsvm.Config{
+		OnInit:        onInit,
 		MigrationsDir: migrationsDir,
 		HooksDir:      hooksDir,
 		HooksWatch:    hooksWatch,
 		HooksPoolSize: hooksPool,
 	})
-	migratecmd.MustRegister(app, app.RootCmd, migratecmd.Config{
+	if err != nil {
+		return err
+	}
+	err = migratecmd.Register(app, app.RootCmd, migratecmd.Config{
 		TemplateLang: migratecmd.TemplateLangJS,
 		Automigrate:  automigrate,
 		Dir:          migrationsDir,
 	})
+	if err != nil {
+		return err
+	}
 
 	app.OnServe().Bind(&hook.Handler[*core.ServeEvent]{
 		Func: func(e *core.ServeEvent) error {
@@ -63,7 +71,7 @@ func New(imageVersion string) *pocketbase.PocketBase {
 		},
 		Priority: 999, // last, so that projects can have their own route
 	})
-	return app
+	return nil
 }
 
 func pocketbaseVersion() string {

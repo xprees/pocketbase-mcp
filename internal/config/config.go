@@ -45,8 +45,62 @@ type Profile struct {
 	AuthCollection string                 `yaml:"authCollection"`
 	Auth           Auth                   `yaml:"auth"`
 	Collections    map[string]*Collection `yaml:"collections"`
-	Tools          []any                  `yaml:"tools"`
-	Resources      []any                  `yaml:"resources"`
+	Tools          []*Tool                `yaml:"tools"`
+	Resources      []*Resource            `yaml:"resources"`
+
+	// CustomScopes are the scopes of the tools and resources. Those defined in
+	// code are known only once the hooks are loaded.
+	CustomScopes []string `yaml:"-"`
+}
+
+// Tool is the name of a tool or job defined in code, or a complete route or
+// cron tool.
+type Tool struct {
+	Name           string         `yaml:"name"`
+	Description    string         `yaml:"description"`
+	Scope          string         `yaml:"scope"`
+	Route          string         `yaml:"route"`
+	Cron           string         `yaml:"cron"`
+	Input          map[string]any `yaml:"input"`
+	ReadOnly       bool           `yaml:"readOnly"`
+	Destructive    bool           `yaml:"destructive"`
+	TimeoutSeconds int            `yaml:"timeoutSeconds"`
+}
+
+// InCode reports whether the file only names the tool.
+func (t *Tool) InCode() bool { return t.Route == "" && t.Cron == "" }
+
+// Resource is the name of a resource defined in code, or a complete SQL view.
+type Resource struct {
+	Name         string `yaml:"name"`
+	Description  string `yaml:"description"`
+	View         string `yaml:"view"`
+	Scope        string `yaml:"scope"`
+	MaxRows      int    `yaml:"maxRows"`
+	CacheSeconds int    `yaml:"cacheSeconds"`
+	CacheScope   string `yaml:"cacheScope"`
+	AsTool       *bool  `yaml:"asTool"`
+}
+
+// InCode reports whether the file only names the resource.
+func (r *Resource) InCode() bool { return r.View == "" }
+
+// The schema check, which runs on the same text, refuses unknown keys here.
+
+func (t *Tool) UnmarshalYAML(n *yaml.Node) error {
+	if n.Kind == yaml.ScalarNode {
+		return n.Decode(&t.Name)
+	}
+	type plain Tool
+	return n.Decode((*plain)(t))
+}
+
+func (r *Resource) UnmarshalYAML(n *yaml.Node) error {
+	if n.Kind == yaml.ScalarNode {
+		return n.Decode(&r.Name)
+	}
+	type plain Resource
+	return n.Decode((*plain)(r))
 }
 
 type Auth struct {
@@ -95,8 +149,9 @@ func (p *Profile) Scopes() []string {
 			scopes = append(scopes, WriteScope(name))
 		}
 	}
+	scopes = append(scopes, p.CustomScopes...)
 	slices.Sort(scopes)
-	return scopes
+	return slices.Compact(scopes)
 }
 
 // Parse reads the file and checks it against the JSON Schema and the rules that
@@ -146,14 +201,8 @@ func Parse(raw, schema []byte, publicURL string) (*Config, error) {
 		if p.Auth.DCR {
 			return nil, fmt.Errorf("%s.auth.dcr: this version does not support dynamic client registration", at)
 		}
-		if len(p.Tools) > 0 {
-			return nil, fmt.Errorf("%s.tools: this version does not support custom tools", at)
-		}
-		if len(p.Resources) > 0 {
-			return nil, fmt.Errorf("%s.resources: this version does not support resources", at)
-		}
-		if len(p.Collections) == 0 {
-			return nil, fmt.Errorf("%s.collections: the profile exposes nothing", at)
+		if len(p.Collections)+len(p.Tools)+len(p.Resources) == 0 {
+			return nil, fmt.Errorf("%s: the profile exposes nothing", at)
 		}
 	}
 	return c, nil
@@ -223,6 +272,19 @@ func (c *Config) Check(app core.App) error {
 			}
 			if slices.Contains(rules.HiddenFields, core.FieldNameId) {
 				return fmt.Errorf("%s.hiddenFields: the id cannot be hidden", at)
+			}
+		}
+		for _, r := range p.Resources {
+			if r.InCode() {
+				continue
+			}
+			at := fmt.Sprintf("%s.resources.%s.view", at, r.Name)
+			col, err := find(app, r.View)
+			if err != nil {
+				return fmt.Errorf("%s: %w", at, err)
+			}
+			if !col.IsView() || col.System {
+				return fmt.Errorf("%s: %q is not a view collection", at, r.View)
 			}
 		}
 	}

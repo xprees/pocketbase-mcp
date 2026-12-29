@@ -58,7 +58,7 @@ internal/auth         bearer token -> caller, profile, scopes
 internal/apikeys      create, verify, revoke
 internal/dispatch     in-process calls to the PocketBase router as the caller
 internal/records      record tools
-internal/custom       registry, JS bindings, jobs, cron, resources
+internal/custom       registry, JS bindings, routes, jobs, cron, resources
 internal/connections  list and revoke apps and keys
 internal/web          consent and connected-apps pages, embedded in the binary
 internal/migrations   our system collections, registered as PocketBase system migrations
@@ -165,15 +165,16 @@ Each phase ends with its tests passing and a pull request.
 
 ### Phase 3: custom logic
 
-- [ ] Route tools, `mcpTool`, cron triggers and jobs. Refuse routes under `/api/mcp`, so that a tool cannot create keys
-- [ ] View resources and `mcpResource`
-- [ ] Go API, tested from a separate module
+- [x] Route tools, `mcpTool`, cron triggers and jobs. Routes of PocketBase itself and under `/api/mcp` are refused, so that a tool cannot create keys or bypass the whitelist
+- [x] View resources and `mcpResource`
+- [x] Go API, tested from a separate module, `examples/go-tools`
+- [x] Skills for users of the image can be installed with `npx skills add xprees/pocketbase-mcp`
 
 **Done when:** `scripts/smoke.sh` passes with the full example.
 
 ### Phase 4: production
 
-- [ ] Audit log, rate limits, timeouts and size limits
+- [ ] Audit log and rate limits. Timeouts and size limits exist since Phase 3
 - [ ] Upgrade test: start the new image on data made by the previous one. Add it to CI, Nightly and Release. The first release has no previous image, so it uses a saved test database
 - [ ] Failed-migration test: nothing is applied and the server does not start
 - [ ] Browser tests of the sign-in page (password, email code, MFA, social) in CI and Nightly. They were run by hand in Phase 2
