@@ -30,4 +30,6 @@ Then open `/_/` and add a record with a password to `users`.
 3. Do the same with `/mcp/admin` and the superuser.
 4. Change the password of the `users` account. The next call must ask you to sign in again.
 
+To try your own design, add an `mcp_ui` directory at `/pb/mcp_ui`. See `examples/project/mcp_ui`.
+
 The consent page supports only passwords so far, without MFA. Refused requests are listed under Logs in the dashboard.

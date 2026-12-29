@@ -1,0 +1,21 @@
+{{/* Optional. Delete this file to use the built-in page with your theme.css.
+     The server does not start if the page leaves out the app's address, the
+     return address, the scopes, "head" or "signin-form". */}}<!doctype html>
+<html lang="en">
+<head>
+<title>Connect {{.ClientName}} to My App</title>
+{{template "head" .}}
+</head>
+<body>
+<main>
+  <div class="brand"><img src="/api/mcp/ui/logo.svg" alt="">My App</div>
+  <h1>Connect {{.ClientName}} to your account?</h1>
+  <dl>
+    <dt>This app comes from</dt><dd>{{.ClientHost}}</dd>
+    <dt>You will return to</dt><dd>{{.RedirectHost}}</dd>
+    <dt>It will be able to use</dt><dd>{{range $i, $s := .Scopes}}{{if $i}}, {{end}}{{$s}}{{end}}</dd>
+  </dl>
+  {{template "signin-form" .}}
+</main>
+</body>
+</html>

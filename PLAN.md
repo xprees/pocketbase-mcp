@@ -79,6 +79,14 @@ type AuthServer interface {
 
 `Identity` and `Grant` are our own types. A shared test suite runs against any implementation, so the library can be replaced. Replacing it would sign connected apps out.
 
+The pages can be redesigned per project, from a `mcp_ui` directory next to `pb_data`:
+
+- `theme.css` changes colours, font and corners of the built-in pages.
+- `consent.html` and `error.html` replace a page. The sign-in form stays a shared part, so custom pages also get new sign-in methods.
+- `assets/` holds logos and fonts.
+- The server does not start if a page is broken, or hides the app's address, the return address or the scopes.
+- With `--dev`, pages reload on each request and have a preview with sample data.
+
 Rules for the go-oidc adapter:
 
 - Store only hashes of codes and tokens, in system collections.
@@ -131,6 +139,7 @@ Each phase ends with its tests passing and a pull request.
 - [x] Create `main`; add the handoff files, licence, and skills in `.claude/skills`; replace `OWNER/REPO`
 - [x] Go module and binary with `jsvm` and `migratecmd`, without self-update
 - [x] `AuthServer` interface, go-oidc adapter and contract tests, rebuilt properly from the prototype
+- [x] Sign-in pages that a project can redesign
 - [ ] Sign in with real Claude against a staging server, as a normal account and as a superuser
 
 **Done when:** CI is green on the foundation, and Claude completes sign-in. If go-oidc fails here, only the adapter changes.
@@ -147,7 +156,7 @@ Each phase ends with its tests passing and a pull request.
 ### Phase 2: sign-in and connections
 
 - [ ] Consent page with all enabled sign-in methods
-- [ ] Connection endpoints, connected-apps page and key management
+- [ ] Connection endpoints, connected-apps page and key management. The page can be overridden through `mcp_ui` too
 - [ ] Sign-in from start to finish with Claude and one other client
 
 **Done when:** revoking an app or key stops its next call, and every profile isolation test passes.

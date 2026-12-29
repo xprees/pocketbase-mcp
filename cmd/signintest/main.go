@@ -46,7 +46,14 @@ func main() {
 
 func mount(e *core.ServeEvent, publicURL string) error {
 	paths := map[string]string{"users": "/mcp", "admins": "/mcp/admin"}
-	cfg := oauth.Config{App: e.App, Issuer: publicURL, UI: web.UI{}, Profiles: []oauth.Profile{
+	ui, err := web.New(web.DefaultDir(e.App), e.App.IsDev())
+	if err != nil {
+		return err
+	}
+	if err := ui.Mount(e.Router); err != nil {
+		return err
+	}
+	cfg := oauth.Config{App: e.App, Issuer: publicURL, UI: ui, Profiles: []oauth.Profile{
 		{Name: "users", Resource: publicURL + paths["users"], AuthCollection: "users", Scopes: []string{scope}},
 		{Name: "admins", Resource: publicURL + paths["admins"], AuthCollection: core.CollectionNameSuperusers, Scopes: []string{scope}},
 	}}

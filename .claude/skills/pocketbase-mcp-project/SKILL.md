@@ -1,6 +1,6 @@
 ---
 name: pocketbase-mcp-project
-description: Use in a project based on the PocketBase MCP image. Covers writing mcp.yaml, whitelisting collections, admin access, adding custom MCP tools, jobs or cron triggers in JS hooks or Go, connecting clients and upgrading the image.
+description: Use in a project based on the PocketBase MCP image. Covers writing mcp.yaml, whitelisting collections, admin access, adding custom MCP tools, jobs or cron triggers in JS hooks or Go, designing the sign-in page, connecting clients and upgrading the image.
 ---
 
 # Use the PocketBase MCP image in a project
@@ -8,6 +8,7 @@ description: Use in a project based on the PocketBase MCP image. Covers writing 
 The image is PocketBase plus an MCP server. A project adds `mcp.yaml`, migrations and hooks.
 
 - For JS and Go tools, jobs and cron, read `references/custom-tools.md`.
+- To make the sign-in and consent pages match the project's design, read `references/sign-in-pages.md`.
 - For views and calculated values, use the `pocketbase-mcp-resources` skill.
 - To change the image itself, use the `pocketbase-mcp-image` skill.
 
@@ -35,9 +36,10 @@ FROM ghcr.io/xprees/pocketbase-mcp:0.43.3-1
 COPY mcp.yaml /pb/mcp.yaml
 COPY pb_migrations /pb/pb_migrations
 COPY pb_hooks /pb/pb_hooks
+COPY mcp_ui /pb/mcp_ui
 ```
 
-Mount the volume at `/pb/pb_data`. The server listens on port 8080 and runs as user 10001, which must be able to write to the volume. It does not start without `/pb/mcp.yaml`.
+`mcp_ui` is optional; leave that line out to use the built-in pages. Mount the volume at `/pb/pb_data`. The server listens on port 8080 and runs as user 10001, which must be able to write to the volume. It does not start without `/pb/mcp.yaml`.
 
 ## Configure mcp.yaml
 

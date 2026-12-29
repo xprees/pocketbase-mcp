@@ -1,0 +1,64 @@
+{{define "head"}}<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style nonce="{{.Nonce}}">{{.BaseCSS}}
+{{.ThemeCSS}}</style>{{end}}
+
+{{define "signin-form"}}<form id="mcp-signin" method="post" action="{{.Action}}">
+  <p id="mcp-problem" class="mcp-problem" role="alert">{{.Problem}}</p>
+  <!-- The sign-in fields have no name, so they are never sent with the form. -->
+  <label for="mcp-identity">Email</label>
+  <input id="mcp-identity" autocomplete="username" autocapitalize="none" required>
+  <label for="mcp-password">Password</label>
+  <input id="mcp-password" type="password" autocomplete="current-password" required>
+  <input id="mcp-token" type="hidden" name="token">
+  <div class="mcp-actions">
+    <button class="mcp-deny" name="decision" value="deny" formnovalidate>Cancel</button>
+    <button class="mcp-approve" id="mcp-approve" type="button">Allow</button>
+  </div>
+</form>
+<script nonce="{{.Nonce}}">
+(() => {
+  const $ = (id) => document.getElementById("mcp-" + id);
+  const form = $("signin"), approve = $("approve"), problem = $("problem");
+  const identity = $("identity"), password = $("password");
+
+  async function allow() {
+    if (approve.disabled || !form.reportValidity()) return;
+    approve.disabled = true;
+    problem.textContent = "";
+    try {
+      const res = await fetch("/api/collections/" + encodeURIComponent({{.AuthCollection}}) + "/auth-with-password", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ identity: identity.value, password: password.value }),
+      });
+      const data = await res.json();
+      if (!data.token) {
+        problem.textContent = data.mfaId
+          ? "This account needs a second sign-in step, which this page does not support yet."
+          : "Wrong email or password.";
+        return;
+      }
+      $("token").value = data.token;
+      const decision = document.createElement("input");
+      decision.type = "hidden";
+      decision.name = "decision";
+      decision.value = "approve";
+      form.append(decision);
+      form.submit();
+    } catch {
+      problem.textContent = "The server could not be reached. Try again.";
+    } finally {
+      approve.disabled = false;
+    }
+  }
+
+  // Enter must not press the first button, which is Cancel.
+  const onEnter = (field, action) => field.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") { e.preventDefault(); action(); }
+  });
+  onEnter(identity, () => password.focus());
+  onEnter(password, allow);
+  approve.addEventListener("click", allow);
+})();
+</script>{{end}}

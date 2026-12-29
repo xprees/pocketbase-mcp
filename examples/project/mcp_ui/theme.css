@@ -1,0 +1,18 @@
+/* Change these first. Most projects need nothing else.
+   light-dark(LIGHT, DARK) follows the person's system setting. */
+:root {
+  --mcp-font: system-ui, sans-serif;
+  --mcp-bg: light-dark(#eef4f1, #0f1714);
+  --mcp-card: light-dark(#fff, #18231f);
+  --mcp-text: light-dark(#14211c, #e8f0ec);
+  --mcp-muted: light-dark(#52635b, #9fb1a8);
+  --mcp-border: light-dark(#bccbc4, #3c4d45);
+  --mcp-accent: light-dark(#0b6b4b, #7fdcb6);
+  --mcp-accent-text: light-dark(#fff, #06291d);
+  --mcp-danger: light-dark(#b3261e, #ffb4ab);
+  --mcp-radius: .75rem;
+}
+
+/* Used by consent.html in this directory. */
+.brand { display: flex; align-items: center; gap: .6rem; margin-bottom: 1.5rem; font-weight: 600; }
+.brand img { width: 2rem; height: 2rem; }

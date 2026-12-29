@@ -49,6 +49,7 @@ Test each stage before the next.
 - OAuth token: active, audience equals this profile's URL, the profile's auth collection, then scope. One OAuth server serves every profile, so a valid token alone is not enough: compare `Identity.Profile`.
 - API key: hash, not revoked, not expired, profile, owner still exists, then scope.
 - Consent page: match `resource` to a profile and refuse unknown ones. Accept sign-in only from that profile's collection. Show the redirect host and send `Content-Security-Policy: frame-ancestors 'none'`.
+- Pages come from `internal/web`. Projects override them with `mcp_ui`, so the keys in `consentData`, the `--mcp-*` variables, the `mcp-*` class names and the `head` and `signin-form` partials are a public contract: add to them, but do not rename or remove. Put new sign-in methods inside `signin-form`, so custom pages get them without changes. Security headers and the startup check stay in Go.
 - Every 401 carries `WWW-Authenticate` with the `resource_metadata` URL of that path.
 - Check the `Origin` header on the MCP paths.
 - Never give a client a real PocketBase user or superuser token.
