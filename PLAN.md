@@ -128,7 +128,8 @@ auth:
 - Removing a creator blocks new keys only. Existing keys work until they expire or are revoked.
 - Owners can always revoke their own keys, and superusers can revoke any.
 - Each key records who created it. It is shown once, stored as a hash, and limited to the profile's scopes.
-- MCP tokens and API keys cannot create keys.
+- MCP tokens and API keys cannot create keys. Neither can a token from PocketBase's impersonate endpoint, at `/api/mcp/keys`.
+- Every MCP call checks the auth collection's `authRule` again, so an account that may no longer sign in loses its apps and keys.
 
 ## 8. Phases
 
@@ -146,10 +147,10 @@ Each phase ends with its tests passing and a pull request.
 
 ### Phase 1: records and keys
 
-- [ ] Config loader, with errors that name the bad key
-- [ ] Profiles, one MCP endpoint each, and protected-resource metadata
-- [ ] Record tools with operation, field, filter, sort and expand checks
-- [ ] API keys and `apiKeyCreators`
+- [x] Config loader, with errors that name the bad key
+- [x] Profiles, one MCP endpoint each, and protected-resource metadata
+- [x] Record tools with operation, field, filter, sort and expand checks
+- [x] API keys and `apiKeyCreators`. Until Phase 2, only the command line and the dashboard can revoke a key
 
 **Done when:** a client with an API key can use exactly what `mcp.yaml` lists, and `examples/minimal` starts in the image.
 
@@ -163,7 +164,7 @@ Each phase ends with its tests passing and a pull request.
 
 ### Phase 3: custom logic
 
-- [ ] Route tools, `mcpTool`, cron triggers and jobs
+- [ ] Route tools, `mcpTool`, cron triggers and jobs. Refuse routes under `/api/mcp`, so that a tool cannot create keys
 - [ ] View resources and `mcpResource`
 - [ ] Go API, tested from a separate module
 

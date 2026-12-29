@@ -96,6 +96,8 @@ profiles:
 
 Profiles do not inherit from each other. Someone who needs two profiles adds two connectors. Scopes are `COLLECTION:read`, `COLLECTION:write`, and any scope a tool declares. A scope never adds something the whitelist leaves out.
 
+Record tools are named `OPERATION_COLLECTION`, such as `list_posts`. They return every field that is not hidden, in `mcp.yaml` or in PocketBase, so check the list again after adding a field. A filter may follow a relation only to a collection with `list`, and `expand` only to one with `view`. Tools never set files, IDs, passwords, email addresses or `verified`.
+
 Steps:
 
 1. Read the migrations or schema for real collection and field names. Do not guess.
@@ -112,7 +114,11 @@ For admins who must stay limited by API rules, create a normal auth collection s
 ## Connect and manage clients
 
 - **OAuth:** add the profile's URL as a remote MCP server and choose OAuth with CIMD.
-- **API key:** send `Authorization: Bearer KEY`. Never put it in the URL.
+- **API key:** send `Authorization: Bearer KEY`. Never put it in the URL. A key is shown once, when it is created:
+  - A signed-in account: `POST /api/mcp/keys` with `{"name": "laptop", "days": 30, "scopes": ["posts:read"]}`. `days` and `scopes` are optional.
+  - A superuser: `POST /api/mcp/admin/keys` with the same fields plus `profile` and `account` (ID or email address).
+  - On the server: `/pb/pocketbase mcp keys create --profile users --account ada@example.com --name laptop`. `mcp keys list` and `mcp keys revoke ID` exist too. Add `--encryptionEnv=PB_ENCRYPTION_KEY` if the server uses it.
+- A changed password ends the account's apps and keys. So does an `authRule` that no longer lets the account sign in. The rule is checked without a request body, so it should depend only on the account's own fields.
 - `GET /api/mcp/connections` lists the signed-in account's apps and keys, and `DELETE /api/mcp/connections/{id}` revokes one. They need a normal PocketBase sign-in.
 - Superusers use `/api/mcp/admin/connections` for all accounts.
 
@@ -142,6 +148,7 @@ Run these and report real results. Say which were not run.
 |---|---|
 | Server does not start | `mcp.yaml` is missing or invalid. Read the log |
 | Cannot write to `pb_data` | The volume is not writable for user 10001 |
+| 403 "origin not allowed" | A web page on another domain calls the MCP endpoint. Only `publicUrl` itself may |
 | Tool missing from the client | Not listed in that profile, missing scope, or the client needs to reconnect |
 | Sign-in works, then calls get 401 | `publicUrl` or `path` differs from the URL the client uses |
 | Lists are empty but data exists | The API rule does not include the profile's auth collection |

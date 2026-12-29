@@ -26,6 +26,8 @@ The owner approved these. Do not relax one without asking.
 - Since v0.42.0 the `pbRejectUnknownToken` middleware returns 401 for tokens PocketBase did not issue. Unbind it on the MCP paths only, with `apis.DefaultRejectUnknownTokenMiddlewareId`, and authenticate every request in the handler.
 - `github.com/luikyv/go-oidc` (MIT, v0.27.0) is the OAuth server. Its CIMD support is marked experimental. Only `internal/oauth/oidc` may import it; everything else uses `oauth.AuthServer`. Run `oauthtest` on every update.
 - Its `Introspect` also accepts refresh tokens, and it fetches `sector_identifier_uri` from a client document without its own address check. The adapter covers both, and tests guard them.
+- The MCP SDK runs tool handlers in their own goroutine. A panic there stops the whole server, so `internal/server` recovers from it.
+- Go's regular expressions have no lookahead, so `mcp.schema.json` must not use it.
 - `Any("/mcp")` conflicts with the static file route and stops startup. Register each method separately.
 - `replace` in our `go.mod` does not reach projects that import our module. A fork would need its own module path.
 - MCP revision 2026-07-28 prefers CIMD, deprecates DCR, removes protocol sessions, and requires `ttlMs` and `cacheScope` on list and resource results.

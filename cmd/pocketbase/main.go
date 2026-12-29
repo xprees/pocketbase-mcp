@@ -4,6 +4,7 @@ package main
 import (
 	"log"
 
+	pbmcp "github.com/xprees/pocketbase-mcp"
 	"github.com/xprees/pocketbase-mcp/internal/app"
 )
 
@@ -11,7 +12,9 @@ import (
 var imageVersion = "dev"
 
 func main() {
-	if err := app.New(imageVersion).Start(); err != nil {
+	pb := app.New(imageVersion)
+	pbmcp.Register(pb)
+	if err := pb.Start(); err != nil {
 		log.Fatal(err)
 	}
 }
