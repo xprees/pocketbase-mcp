@@ -81,7 +81,7 @@ profiles:
 
 | Key | Meaning |
 |---|---|
-| `publicUrl` | Public HTTPS origin, without a path. Plain HTTP only for localhost |
+| `publicUrl` | Public HTTPS origin, without a path. Plain HTTP only for localhost. The environment variable `MCP_PUBLIC_URL` replaces it, for example on staging |
 | `path` | MCP path of the profile. Unique, starts with `/mcp` |
 | `authCollection` | The one collection whose records may connect. Used by only one profile |
 | `auth.cimd` | OAuth sign-in with Client ID Metadata Documents |
@@ -113,14 +113,15 @@ For admins who must stay limited by API rules, create a normal auth collection s
 
 ## Connect and manage clients
 
-- **OAuth:** add the profile's URL as a remote MCP server and choose OAuth with CIMD.
+- **OAuth:** add the profile's URL as a remote MCP server and choose OAuth with CIMD. People sign in with the methods that the auth collection allows: password, email code, social providers, and two of them with MFA. For social sign-in, register `PUBLIC_URL/api/oauth2-redirect` with the provider, as for PocketBase itself.
+- **Connected apps page:** `/api/mcp/apps/PROFILE`, or `/api/mcp/apps` with only one profile. People see and end their connections there, and create API keys if `apiKeyCreators` has `self`. Link to it from the project's app.
 - **API key:** send `Authorization: Bearer KEY`. Never put it in the URL. A key is shown once, when it is created:
   - A signed-in account: `POST /api/mcp/keys` with `{"name": "laptop", "days": 30, "scopes": ["posts:read"]}`. `days` and `scopes` are optional.
   - A superuser: `POST /api/mcp/admin/keys` with the same fields plus `profile` and `account` (ID or email address).
   - On the server: `/pb/pocketbase mcp keys create --profile users --account ada@example.com --name laptop`. `mcp keys list` and `mcp keys revoke ID` exist too. Add `--encryptionEnv=PB_ENCRYPTION_KEY` if the server uses it.
 - A changed password ends the account's apps and keys. So does an `authRule` that no longer lets the account sign in. The rule is checked without a request body, so it should depend only on the account's own fields.
 - `GET /api/mcp/connections` lists the signed-in account's apps and keys, and `DELETE /api/mcp/connections/{id}` revokes one. They need a normal PocketBase sign-in.
-- Superusers use `/api/mcp/admin/connections` for all accounts.
+- Superusers use `/api/mcp/admin/connections` for all accounts, with the optional filters `profile`, `account` and `app`.
 
 ## Upgrade
 
@@ -151,5 +152,6 @@ Run these and report real results. Say which were not run.
 | 403 "origin not allowed" | A web page on another domain calls the MCP endpoint. Only `publicUrl` itself may |
 | Tool missing from the client | Not listed in that profile, missing scope, or the client needs to reconnect |
 | Sign-in works, then calls get 401 | `publicUrl` or `path` differs from the URL the client uses |
+| A superuser signs in, then tools fail | PocketBase limits superusers to certain IP addresses, and the AI app calls from its own |
 | Lists are empty but data exists | The API rule does not include the profile's auth collection |
 | An app vanished from the connections list | Its sign-in expired and was cleaned up |

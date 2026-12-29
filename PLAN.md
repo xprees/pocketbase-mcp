@@ -141,7 +141,7 @@ Each phase ends with its tests passing and a pull request.
 - [x] Go module and binary with `jsvm` and `migratecmd`, without self-update
 - [x] `AuthServer` interface, go-oidc adapter and contract tests, rebuilt properly from the prototype
 - [x] Sign-in pages that a project can redesign
-- [ ] Sign in with real Claude against a staging server, as a normal account and as a superuser
+- [ ] Sign in with real Claude against a public server, as a normal account and as a superuser. The README has the steps
 
 **Done when:** CI is green on the foundation, and Claude completes sign-in. If go-oidc fails here, only the adapter changes.
 
@@ -150,15 +150,16 @@ Each phase ends with its tests passing and a pull request.
 - [x] Config loader, with errors that name the bad key
 - [x] Profiles, one MCP endpoint each, and protected-resource metadata
 - [x] Record tools with operation, field, filter, sort and expand checks
-- [x] API keys and `apiKeyCreators`. Until Phase 2, only the command line and the dashboard can revoke a key
+- [x] API keys and `apiKeyCreators`
 
 **Done when:** a client with an API key can use exactly what `mcp.yaml` lists, and `examples/minimal` starts in the image.
 
 ### Phase 2: sign-in and connections
 
-- [ ] Consent page with all enabled sign-in methods
-- [ ] Connection endpoints, connected-apps page and key management. The page can be overridden through `mcp_ui` too
-- [ ] Sign-in from start to finish with Claude and one other client
+- [x] Consent page with all enabled sign-in methods
+- [x] Connection endpoints, connected-apps page and key management. The page can be overridden through `mcp_ui` too
+- [x] Sign-in from start to finish with the OAuth client of the MCP Go SDK, in the Go tests
+- [ ] The same with real Claude, as in Phase 0
 
 **Done when:** revoking an app or key stops its next call, and every profile isolation test passes.
 
@@ -175,6 +176,7 @@ Each phase ends with its tests passing and a pull request.
 - [ ] Audit log, rate limits, timeouts and size limits
 - [ ] Upgrade test: start the new image on data made by the previous one. Add it to CI, Nightly and Release. The first release has no previous image, so it uses a saved test database
 - [ ] Failed-migration test: nothing is applied and the server does not start
+- [ ] Browser tests of the sign-in page (password, email code, MFA, social) in CI and Nightly. They were run by hand in Phase 2
 - [ ] Load test, and a backup restored into a fresh container
 - [ ] README, security policy and upgrade guide
 - [ ] Security review by someone who did not write the code

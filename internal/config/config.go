@@ -101,7 +101,8 @@ func (p *Profile) Scopes() []string {
 
 // Parse reads the file and checks it against the JSON Schema and the rules that
 // a schema cannot express. Check does the part that needs the database.
-func Parse(raw, schema []byte) (*Config, error) {
+// publicURL replaces the address in the file, unless it is empty.
+func Parse(raw, schema []byte, publicURL string) (*Config, error) {
 	c := &Config{}
 	dec := yaml.NewDecoder(strings.NewReader(string(raw)))
 	dec.KnownFields(true) // gives errors with a line number
@@ -114,8 +115,12 @@ func Parse(raw, schema []byte) (*Config, error) {
 	if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
 		return nil, errors.New("only one YAML document is allowed")
 	}
-	if err := validate(raw, schema); err != nil {
+	if err := validate(raw, schema, publicURL); err != nil {
 		return nil, err
+	}
+
+	if publicURL != "" {
+		c.PublicURL = publicURL
 	}
 
 	paths, collections := map[string]string{}, map[string]string{}
@@ -154,7 +159,7 @@ func Parse(raw, schema []byte) (*Config, error) {
 	return c, nil
 }
 
-func validate(raw, schema []byte) error {
+func validate(raw, schema []byte, publicURL string) error {
 	var doc any
 	if err := yaml.Unmarshal(raw, &doc); err != nil {
 		return err
@@ -166,6 +171,9 @@ func validate(raw, schema []byte) error {
 	}
 	if err := json.Unmarshal(asJSON, &doc); err != nil {
 		return err
+	}
+	if root, ok := doc.(map[string]any); ok && publicURL != "" {
+		root["publicUrl"] = publicURL
 	}
 	s := &jsonschema.Schema{}
 	if err := json.Unmarshal(schema, s); err != nil {

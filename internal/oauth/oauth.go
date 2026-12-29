@@ -48,6 +48,9 @@ type AuthServer interface {
 	// ListGrants returns the apps connected to an account, newest first.
 	ListGrants(ctx context.Context, account *core.Record) ([]Grant, error)
 
+	// ListAllGrants does the same for every account.
+	ListAllGrants(ctx context.Context) ([]Grant, error)
+
 	// RevokeGrant disconnects an app and stops its tokens at once. It does not
 	// check who asks: the caller must make sure that they own the grant.
 	RevokeGrant(ctx context.Context, id string) error
@@ -67,11 +70,14 @@ type Identity struct {
 // Grant is one app connected to one account.
 type Grant struct {
 	ID         string
+	Collection string // ID of the account's collection
+	Account    string // ID of the account
 	Profile    string
 	ClientID   string
 	ClientName string
 	Scopes     []string
 	Created    time.Time
+	LastUsed   time.Time // when the app last got a new token
 	ExpiresAt  time.Time
 }
 

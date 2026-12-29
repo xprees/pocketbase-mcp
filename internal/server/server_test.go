@@ -51,6 +51,12 @@ profiles:
     authCollection: _superusers
     auth: { apiKeys: true, apiKeyCreators: [self] }
     collections: *collections
+  staff:
+    path: /mcp/staff
+    authCollection: staff
+    auth: { cimd: true }
+    collections:
+      posts: { operations: [list] }
 `
 
 type env struct {
@@ -60,6 +66,7 @@ type env struct {
 	url         string
 	user, admin *core.Record
 	other       *core.Record
+	staff       *core.Record
 	mine, their *core.Record // posts
 }
 
@@ -80,9 +87,17 @@ func (e *env) add(collection string, data map[string]any) *core.Record {
 	return r
 }
 
-func start(t *testing.T) *env {
+func start(t *testing.T) *env { return startAt(t, "") }
+
+// startAt serves at the listener's own address when publicURL is "local".
+func startAt(t *testing.T, publicURL string) *env {
 	t.Parallel()
 	e := &env{T: t}
+	ts := httptest.NewUnstartedServer(nil)
+	e.url = "http://" + ts.Listener.Addr().String()
+	if publicURL == "local" {
+		publicURL = e.url
+	}
 	e.app = core.NewBaseApp(core.BaseAppConfig{DataDir: t.TempDir()})
 	e.ok(e.app.Bootstrap())
 	e.ok(e.app.RunAllMigrations())
@@ -90,6 +105,7 @@ func start(t *testing.T) *env {
 
 	users, err := e.app.FindCollectionByNameOrId("users")
 	e.ok(err)
+	e.ok(e.app.Save(core.NewAuthCollection("staff")))
 	open := types.Pointer("")
 	base := func(name string, fields ...core.Field) *core.Collection {
 		c := core.NewBaseCollection(name)
@@ -123,6 +139,7 @@ func start(t *testing.T) *env {
 		return e.add(collection, map[string]any{"email": email, "password": "1234567890"})
 	}
 	e.user, e.other = account("users", "user@example.com"), account("users", "other@example.com")
+	e.staff = account("staff", "staff@example.com")
 	e.admin = account(core.CollectionNameSuperusers, "admin@example.com")
 	v, tag := e.add("vault", map[string]any{"code": "vault-secret"}), e.add("tags", map[string]any{"label": "tag-secret"})
 	post := func(author *core.Record, title string) *core.Record {
@@ -135,21 +152,21 @@ func start(t *testing.T) *env {
 
 	schema, err := os.ReadFile("../../mcp.schema.json")
 	e.ok(err)
-	cfg, err := config.Parse([]byte(testConfig), schema)
+	cfg, err := config.Parse([]byte(testConfig), schema, publicURL)
 	e.ok(err)
 	e.keys = apikeys.New(e.app, cfg)
 
 	r, err := apis.NewRouter(e.app)
 	e.ok(err)
 	ev := &core.ServeEvent{App: e.app, Router: r, Server: &http.Server{}}
-	e.app.OnServe().BindFunc(func(ev *core.ServeEvent) error { return Serve(ev, cfg) })
+	e.app.OnServe().BindFunc(func(ev *core.ServeEvent) error { return serve(ev, cfg, &http.Client{Transport: clientDocument{}}) })
 	e.ok(e.app.OnServe().Trigger(ev, func(ev *core.ServeEvent) error {
 		ev.Server.Handler, err = ev.Router.BuildMux()
 		return err
 	}))
-	ts := httptest.NewServer(ev.Server.Handler)
+	ts.Config.Handler = ev.Server.Handler
+	ts.Start()
 	t.Cleanup(ts.Close)
-	e.url = ts.URL
 	return e
 }
 
@@ -514,7 +531,7 @@ func TestOAuthToken(t *testing.T) {
 	e := start(t)
 	schema, err := os.ReadFile("../../mcp.schema.json")
 	e.ok(err)
-	cfg, err := config.Parse([]byte(testConfig), schema)
+	cfg, err := config.Parse([]byte(testConfig), schema, "")
 	e.ok(err)
 	id := &oauth.Identity{Account: e.user, Profile: "users", Scopes: []string{"posts:read"}, GrantID: "g", ClientName: "App", ExpiresAt: time.Now().Add(time.Minute)}
 	s := &server{app: e.app, cfg: cfg, keys: e.keys, oauth: fakeOAuth{id: id}}

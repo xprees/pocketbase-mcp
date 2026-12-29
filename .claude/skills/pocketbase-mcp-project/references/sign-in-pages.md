@@ -1,6 +1,6 @@
 # Redesign the sign-in pages
 
-People see these pages when they connect an AI app: a consent page with a sign-in form, and an error page. Make them look like the project's own app, so people recognise where they are typing their password.
+People see these pages when they connect an AI app: a consent page with a sign-in form, and an error page. A third page lists their connected apps and API keys. Make them look like the project's own app, so people recognise where they are typing their password.
 
 Put the files in `mcp_ui`, next to `pb_hooks`. In the image that is `/pb/mcp_ui`. Every file is optional, and a missing one uses the built-in version. Start from `examples/project/mcp_ui` in the image's repository.
 
@@ -8,6 +8,7 @@ Put the files in `mcp_ui`, next to `pb_hooks`. In the image that is `/pb/mcp_ui`
 |---|---|
 | `theme.css` | Added after the built-in styles, on every page |
 | `consent.html` | Replaces the consent page |
+| `connections.html` | Replaces the connected-apps page |
 | `error.html` | Replaces the error page |
 | `assets/` | Images and fonts, served at `/api/mcp/ui/`. Public, so nothing private goes here |
 
@@ -16,7 +17,7 @@ Put the files in `mcp_ui`, next to `pb_hooks`. In the image that is `/pb/mcp_ui`
 1. Find the project's design first: its colours, font, corner radius, logo, tone of voice and language. Use its design tokens or stylesheet if it has them. Ask only if there is nothing to find.
 2. Try `theme.css` alone. It is enough for most projects, and it cannot break the page.
 3. Write `consent.html` only for a logo, other wording, another language or another layout.
-4. Look at the result with sample data. Start the server with `--dev`, then open `/api/mcp/ui-preview/consent` and `/api/mcp/ui-preview/error`. Files are read again on each request.
+4. Look at the result with sample data. Start the server with `--dev`, then open `/api/mcp/ui-preview/consent`, `/api/mcp/ui-preview/connections` and `/api/mcp/ui-preview/error`. Files are read again on each request.
 5. Check it in light and dark mode, at phone width, with the keyboard, and with a long app name.
 
 ## Variables for theme.css
@@ -30,7 +31,7 @@ Put the files in `mcp_ui`, next to `pb_hooks`. In the image that is `/pb/mcp_ui`
 }
 ```
 
-For a design with only one mode, set `color-scheme: light` and plain colours. The form uses the classes `mcp-actions`, `mcp-approve`, `mcp-deny` and `mcp-problem`.
+For a design with only one mode, set `color-scheme: light` and plain colours. The form uses the classes `mcp-actions`, `mcp-approve`, `mcp-deny`, `mcp-problem`, `mcp-status`, `mcp-link` and `mcp-providers`. The connected-apps page adds `mcp-list` and `mcp-check`.
 
 ## Values for consent.html
 
@@ -44,6 +45,8 @@ The pages are Go `html/template` files, which escape values by themselves.
 | `{{.Profile}}`, `{{.Scopes}}` | Profile name, and the list of scopes |
 | `{{template "head" .}}` | Styles and meta tags. Put it in `<head>` |
 | `{{template "signin-form" .}}` | Sign-in fields, error message and both buttons |
+
+`connections.html` must include `{{template "head" .}}` and `{{template "connections" .}}`, which holds the sign-in form, the list and the form for new keys. It also has `{{.Endpoint}}`, the address to add in an AI app, and `{{.Profile}}`.
 
 `error.html` has `{{.Message}}` and `{{template "head" .}}`.
 

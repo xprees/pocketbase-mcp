@@ -67,6 +67,8 @@ func TestBrokenOverridesStopStartup(t *testing.T) {
 		"no return target": {"consent.html", strings.ReplaceAll(custom, "{{.RedirectHost}}", ""), "RedirectHost"},
 		"no scopes":        {"consent.html", strings.ReplaceAll(custom, "{{range .Scopes}}{{.}}{{end}}", ""), "Scopes"},
 		"no form":          {"consent.html", strings.ReplaceAll(custom, `{{template "signin-form" .}}`, ""), "signin-form"},
+		"no connections":   {"connections.html", `{{template "head" .}}`, "connections"},
+		"no styles":        {"connections.html", `{{template "connections" .}}`, "head"},
 		"error page":       {"error.html", "{{.Nonsense}}", "error.html"},
 		"wrong file name":  {"concent.html", custom, "concent.html"},
 	} {

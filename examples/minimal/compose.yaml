@@ -1,0 +1,19 @@
+# Builds the image from this repository. For trying it out, or for testing with a
+# real MCP client on a public HTTPS address. Real projects use examples/project.
+services:
+  pocketbase:
+    build: ../..
+    restart: unless-stopped
+    environment:
+      # The address that people and clients use, without a slash at the end.
+      MCP_PUBLIC_URL: ${MCP_PUBLIC_URL:-http://localhost:8080}
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - pb_data:/pb/pb_data
+      - ./mcp.yaml:/pb/mcp.yaml:ro
+      - ./pb_migrations:/pb/pb_migrations:ro
+      - ./pb_hooks:/pb/pb_hooks:ro
+
+volumes:
+  pb_data:

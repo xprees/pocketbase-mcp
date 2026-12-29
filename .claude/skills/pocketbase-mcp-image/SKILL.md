@@ -51,7 +51,9 @@ Test each stage before the next.
 - OAuth token: active, audience equals this profile's URL, the profile's auth collection, then scope. One OAuth server serves every profile, so a valid token alone is not enough: compare `Identity.Profile`.
 - API key: hash, not revoked, not expired, profile, owner still exists, then scope.
 - Consent page: match `resource` to a profile and refuse unknown ones. Accept sign-in only from that profile's collection. Show the redirect host and send `Content-Security-Policy: frame-ancestors 'none'`.
-- Pages come from `internal/web`. Projects override them with `mcp_ui`, so the keys in `consentData`, the `--mcp-*` variables, the `mcp-*` class names and the `head` and `signin-form` partials are a public contract: add to them, but do not rename or remove. Put new sign-in methods inside `signin-form`, so custom pages get them without changes. Security headers and the startup check stay in Go.
+- Pages come from `internal/web`. Projects override them with `mcp_ui`, so the keys in `consentData` and `ConnectionsPage.data`, the `--mcp-*` variables, the `mcp-*` class names and the `head`, `signin-form` and `connections` partials are a public contract: add to them, but do not rename or remove. Put new sign-in methods inside `signin-fields` and `signin-script`, which both forms use, so custom pages get them without changes. Security headers and the startup check stay in Go.
+- Accept only tokens from a real sign-in (`auth.FromSignIn`) when a connection or key is created. A token from the impersonate endpoint must not become a longer-lived one.
+- Social sign-in uses PocketBase's realtime connection, not the link between the two windows, because providers may cut it.
 - Every 401 carries `WWW-Authenticate` with the `resource_metadata` URL of that path.
 - Check the `Origin` header on the MCP paths.
 - Never give a client a real PocketBase user or superuser token.
@@ -98,9 +100,10 @@ Apply a timeout, a rate limit per connection, a result size limit and an audit e
 
 | Endpoint | Who |
 |---|---|
+| `/api/mcp/apps/PROFILE` | A page for the accounts of that profile |
 | `GET /api/mcp/connections` | Signed-in account, own apps and keys |
 | `DELETE /api/mcp/connections/{id}` | Signed-in account |
-| `GET /api/mcp/admin/connections` | Superusers, filtered by profile, account or app |
+| `GET /api/mcp/admin/connections` | Superusers, filtered with `profile`, `account` (ID or email) or `app` (client ID, or part of a name) |
 | `DELETE /api/mcp/admin/connections/{id}` | Superusers |
 
 Return id, type, profile, app or key name, scopes, created, last used, and for keys the expiry and prefix. Never return secrets or hashes. Accept only normal PocketBase sign-ins, not MCP tokens or keys. Return 404 for another account's connection. Revoking an app also removes its tokens.
