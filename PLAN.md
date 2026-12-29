@@ -8,7 +8,7 @@ Builds on `HANDOFF.md` and its skills. Where they differ, this plan wins, and th
 |---|---|
 | Repository and image | `github.com/xprees/pocketbase-mcp`, `ghcr.io/xprees/pocketbase-mcp`, public, MIT |
 | OAuth server | `luikyv/go-oidc`, pinned, behind our own interface |
-| Admin access | A separate `mcp_admins` collection. `_superusers` cannot be used for a profile |
+| Admin access | Chosen per profile with `authCollection`. A separate `mcp_admins` collection is recommended and used in the examples; `_superusers` is allowed when a project sets it explicitly |
 | API keys | Account owners and superusers can create them. `mcp.yaml` sets who may, per profile |
 | New PocketBase versions | Nightly publishes every stable version, minor ones included, once all tests pass |
 | Database upgrades | Normal PocketBase migrations, which `serve` applies at startup. We add no upgrade mechanism of our own and make no local copy first; the README tells people to back up |
@@ -41,7 +41,7 @@ Not tested yet: a real Claude sign-in, go-oidc's own protection when fetching cl
 3. **Rate limits.** In-process calls still pass through PocketBase's rate limiter. We forward the real client address so its limits stay correct, and add our own limit per connection.
 4. **Internal routes.** Guard them with a private Go context value instead of a secret header. Outside requests cannot set it, and there is no secret to leak.
 5. **Cache hints.** When `cacheScope` is unset, the MCP SDK fills in the protocol default, `public`. We always set it, `private` by default.
-6. **Superusers.** Remove `_superusers` as an `authCollection` from the schema, skills and tests.
+6. **Superusers.** The handoff allows them with API keys only, because its OAuth plugin refuses them. go-oidc has no such limit, so remove that rule from the schema and skills and allow OAuth too. See section 6.
 7. **OAuth.** Replace the `velastack/pocketbase-oauth` instructions with section 5.
 8. **Go versions.** Tags such as `v0.43.3-1` count as pre-releases in Go. The docs tell importers to pin the exact version.
 
@@ -89,17 +89,29 @@ Rules for the go-oidc adapter:
 - Serve our own trimmed metadata, and do not mount the OpenID endpoints.
 - Require one known resource, and check that the account belongs to that profile's collection.
 
-## 6. API keys
+## 6. Superuser profiles
+
+```yaml
+authCollection: _superusers
+```
+
+- Never the default. The server logs a warning at startup that API rules do not apply to this profile.
+- The whitelist, field rules and scopes are the only limits, so every one of them is tested against a superuser caller.
+- Superuser records and other system collections are still never exposed as data.
+- MCP tokens and keys never work on the dashboard or the normal PocketBase API.
+- Superuser OAuth sign-in is untested so far. Phase 0 tests it.
+
+## 7. API keys
 
 ```yaml
 auth:
   cimd: true
   apiKeys: true
   apiKeyMaxDays: 30
-  apiKeyCreators: [owner, superuser]   # default: both
+  apiKeyCreators: [self, superuser]   # default: both
 ```
 
-- `owner`: a signed-in account creates keys for itself, on the connected-apps page or with `POST /api/mcp/keys`.
+- `self`: a signed-in account creates keys for itself, on the connected-apps page or with `POST /api/mcp/keys`.
 - `superuser`: creates keys for an account in the profile's collection, with `POST /api/mcp/admin/keys` or `pocketbase mcp keys create`.
 - The list must not be empty when `apiKeys` is on. Setting it while `apiKeys` is off is a config error.
 - Removing a creator blocks new keys only. Existing keys work until they expire or are revoked.
@@ -107,7 +119,7 @@ auth:
 - Each key records who created it. It is shown once, stored as a hash, and limited to the profile's scopes.
 - MCP tokens and API keys cannot create keys.
 
-## 7. Phases
+## 8. Phases
 
 Each phase ends with its tests passing and a pull request.
 
@@ -116,7 +128,7 @@ Each phase ends with its tests passing and a pull request.
 - [ ] Create `main`; add the handoff files, licence, and skills in `.claude/skills`; replace `OWNER/REPO`
 - [ ] Go module and binary with `jsvm` and `migratecmd`, without self-update
 - [ ] `AuthServer` interface, go-oidc adapter and contract tests, rebuilt properly from the prototype
-- [ ] Sign in with real Claude against a staging server
+- [ ] Sign in with real Claude against a staging server, as a normal account and as a superuser
 
 **Done when:** CI is green on the foundation, and Claude completes sign-in. If go-oidc fails here, only the adapter changes.
 
@@ -157,7 +169,7 @@ Each phase ends with its tests passing and a pull request.
 
 **Done when:** the test list in the image skill passes and the first image is published.
 
-## 8. Main risks
+## 9. Main risks
 
 | Risk | Response |
 |---|---|
@@ -165,9 +177,10 @@ Each phase ends with its tests passing and a pull request.
 | A PocketBase minor version passes tests but behaves differently | Run `edge` on staging. Projects stay pinned |
 | An upgrade must be undone without a backup | Not recoverable by us. Release notes and README say to back up first |
 | Social sign-in on the consent page is complex | Build password, codes and MFA first, then social providers |
+| A superuser profile has no API rules behind it | Explicit opt-in, a startup warning, and whitelist tests with a superuser caller |
 | Hidden values leak through filters or expands | Allow only listed fields, and test each route to them |
 
-## 9. Needed from the owner
+## 10. Needed from the owner
 
 1. Permission to create `main` with a first commit, then make it the default branch in the GitHub settings.
 2. A public HTTPS staging address for the Claude sign-in test in Phase 0.
