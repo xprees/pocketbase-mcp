@@ -1,0 +1,13 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["config:recommended"],
+  "packageRules": [
+    {
+      "description": "Understand image tags such as 0.43.3-1. Merge by hand: a new PocketBase 0.x version can contain breaking changes.",
+      "matchDatasources": ["docker"],
+      "matchPackageNames": ["ghcr.io/xprees/pocketbase-mcp"],
+      "versioning": "regex:^(?<major>\\d+)\\.(?<minor>\\d+)\\.(?<patch>\\d+)-(?<build>\\d+)$",
+      "automerge": false
+    }
+  ]
+}

@@ -1,0 +1,39 @@
+# yaml-language-server: $schema=../../mcp.schema.json
+version: 1
+publicUrl: http://localhost:8080
+
+profiles:
+  users:
+    path: /mcp
+    authCollection: users
+    auth: { cimd: true, apiKeys: false }
+    collections:
+      posts:
+        operations: [list, view, update]
+        readonlyFields: [author, status]
+        hiddenFields: [internalNotes]
+    tools:
+      - publish_post
+    resources:
+      - my_post_count
+      - name: author_totals
+        description: Number of posts per author. People see only their own row.
+        view: author_totals
+        scope: posts:read
+        asTool: true
+
+  admins:
+    path: /mcp/admin
+    authCollection: mcp_admins
+    auth: { cimd: true, apiKeys: true, apiKeyMaxDays: 30 }
+    collections:
+      posts:
+        operations: [list, view, create, update]
+    tools:
+      - publish_post
+      - import_posts
+      - name: archive_old_posts
+        description: Archive drafts older than one year. Starts in the background and returns no result.
+        cron: archiveOldPosts
+        scope: posts:archive
+        destructive: true

@@ -1,0 +1,138 @@
+---
+name: pocketbase-mcp-image
+description: Use when building, upgrading, testing, releasing or reviewing the PocketBase MCP base image, its Go module or its GitHub Actions. Covers OAuth with CIMD, API keys, profiles, connections, mcpTool and mcpJob. Not for projects that only use the image.
+---
+
+# Build and maintain the PocketBase MCP image
+
+One custom Go binary holds PocketBase, an OAuth server and an MCP server. The same code is published as a Go module. If `HANDOFF.md` is available, read it first: it has the plan, open questions and repository setup.
+
+The contract with users is `mcp.schema.json` plus the `pocketbase-mcp-project` and `pocketbase-mcp-resources` skills. When the code must differ, change the schema, skills and examples in the same pull request, and tell the user.
+
+## Agreed design rules
+
+The owner approved these. Do not relax one without asking.
+
+1. Expose nothing by default, and refuse to start if the config is invalid or missing.
+2. Never expose `_superusers` or another system collection as data. A profile may use `_superusers` only to sign callers in.
+3. Projects pin exact image versions, never `latest`.
+4. Leave out PocketBase's self-update command.
+5. One `pb_data` volume and one running container per project.
+
+## Facts to re-check (last checked December 2026)
+
+- Since v0.41.0 the Go module is `ganigeorgiev.com/pocketbase/pocketbase`. The archived GitHub repository stops at v0.40.6.
+- The newest version seen was v0.43.3. It is pre-1.0: read the changelog before each upgrade.
+- Since v0.42.0 the `pbRejectUnknownToken` middleware returns 401 for tokens PocketBase did not issue. Unbind it on the MCP paths only, with `apis.DefaultRejectUnknownTokenMiddlewareId`, and authenticate every request in the handler.
+- `github.com/velastack/pocketbase-oauth` (MIT, v0.1.0) provides OAuth 2.1 with CIMD. It refuses consent from superusers. Token introspection is a superuser-only HTTP endpoint with no exported Go function. Prefer adding a small exported function in a fork, and offer it upstream, over reading `_oauthTokens` directly.
+- `replace` in our `go.mod` does not reach projects that import our module. Give a fork its own module path.
+- The plugin serves `GET /api/oauth/grants` and `DELETE /api/oauth/grants/{id}` for the signed-in user. It deletes expired grants, and `lastUsed` is accurate only to about an hour.
+- MCP revision 2026-07-28 prefers CIMD, deprecates DCR, removes protocol sessions, and requires `ttlMs` and `cacheScope` on list and resource results.
+
+## Build order
+
+Test each stage before the next.
+
+1. Prove the risky parts: the unbound endpoint, record calls as the caller, `mcpTool` on `routerAdd`, and in-process token checks.
+2. PocketBase as a Go framework with `jsvm` and `migratecmd`. Turn off hook-file watching and automatic migration files in the image.
+3. Config loader, run after migrations. Follow the schema, and also reject unknown collections, fields, cron IDs, tools and resources, and duplicate paths, auth collections or names. Name the bad key in the error.
+4. One MCP endpoint per profile with the official MCP Go SDK, and record tools generated from the whitelist.
+5. API keys in a superuser-only collection: hash, prefix, owner, profile, scopes, expiry, last use, revoked. Generate at least 32 random bytes, and show a key once.
+6. OAuth plugin, consent page, and protected-resource metadata (RFC 9728) per profile path.
+7. Connection endpoints and page.
+8. Custom tools: routes first, then `mcpTool`, cron, jobs and resources.
+9. Audit log, limits and the published Go module.
+
+## Authentication
+
+- OAuth token: active, audience equals this profile's URL, the profile's auth collection, then scope. The plugin can issue tokens to any non-superuser auth collection, so a valid token alone is not enough.
+- API key: hash, not revoked, not expired, profile, owner still exists, then scope.
+- Consent page: match `resource` to a profile and refuse unknown ones. Accept sign-in only from that profile's collection. Show the redirect host and send `Content-Security-Policy: frame-ancestors 'none'`.
+- Every 401 carries `WWW-Authenticate` with the `resource_metadata` URL of that path.
+- Check the `Origin` header on the MCP paths.
+- Never give a client a real PocketBase user or superuser token.
+- `_superusers` with CIMD needs a plugin patch. The schema refuses it for now.
+
+## Record tools
+
+- `app.Save()` skips API rules and request hooks. Use PocketBase's record API as the caller, preferably inside the process, with a short-lived token. Never return or log that token.
+- Enforce operations, fields and scopes in the MCP layer on every call. For `_superusers` this is the only barrier.
+- Refuse hidden fields in filters, sorts and expands, not only in results. Their values can be worked out from which records match.
+- An `expand` must not reach a collection outside the profile's whitelist. Filters that follow relations need the same check.
+- Limit the page size and result size.
+
+## Custom tools
+
+### mcpTool in JS
+
+Unproven. Prototype it first, and keep route tools as the fallback.
+
+- Inject the function through the `jsvm` plugin's runtime init hook. Check that the hook exists in the pinned version.
+- Build it on `routerAdd`: register the metadata in Go and the handler as an internal route. PocketBase then handles isolation and runtime pooling.
+- The init hook may run once per runtime. Make registration safe to repeat, but fail on two different tools with one name.
+- Refuse direct calls to these internal routes. Use a random secret made at startup and sent only by the MCP layer. Never log it.
+- Validate input before calling the handler, and call it as the signed-in caller so `e.auth` is set.
+- A defined tool stays unreachable until a profile lists it.
+
+### Go tools
+
+Expose `Register`, `MustRegister`, `AddTool`, `AddJob` and `AddResource`. Give handlers the app, caller, request info and validated input. Use the same registry and checks as JS.
+
+### Cron
+
+Trigger only listed jobs, from inside the server. Do not give the caller superuser rights. Refuse IDs that start with `__pb`. Refuse a second start while one started through MCP is running. Report only that the job started.
+
+### Jobs
+
+Store jobs in a superuser-only collection: name, owner, profile, input, state, progress, result, error, times. Return the ID at once. `get_job_status` returns only the caller's own jobs from the same profile. Allow one running copy of each job. On startup, mark jobs that were running as failed; do not restart them. Remove old jobs on a schedule.
+
+### All custom tools
+
+Apply a timeout, a rate limit per connection, a result size limit and an audit entry. Pass `readOnly` and `destructive` to clients as MCP annotations.
+
+## Connection endpoints
+
+| Endpoint | Who |
+|---|---|
+| `GET /api/mcp/connections` | Signed-in account, own apps and keys |
+| `DELETE /api/mcp/connections/{id}` | Signed-in account |
+| `GET /api/mcp/admin/connections` | Superusers, filtered by profile, account or app |
+| `DELETE /api/mcp/admin/connections/{id}` | Superusers |
+
+Return id, type, profile, app or key name, scopes, created, last used, and for keys the expiry and prefix. Never return secrets or hashes. Accept only normal PocketBase sign-ins, not MCP tokens or keys. Return 404 for another account's connection. Revoking an app also removes its tokens.
+
+## Audit log
+
+Log profile, caller, app or key, tool, collection, record ID, result and time. Do not log tokens, secrets, hidden values or full inputs.
+
+## Releases
+
+- Tags are `vPOCKETBASE-REVISION` in git and `POCKETBASE-REVISION` for the image, such as `0.43.3-1`. Never reuse or move one.
+- **Nightly** moves to new PocketBase versions. **Release** publishes our own changes. Do not push images by hand.
+- `scripts/check.sh` and `scripts/smoke.sh` decide whether an image may be published. Extend them with new features. Never skip or weaken one to get a release out.
+- When Nightly opens an issue: read the failed job, read PocketBase's changelog, fix the code on a branch with the new version in `go.mod`, merge, then run Release.
+- If only the publish job failed, the next night finishes it, or re-run the failed job.
+- When the scan finds a vulnerability, update the base image or Go version, then run Release.
+- List breaking changes for image users in the release notes.
+- Keep actions pinned to full commit hashes.
+
+## Tests
+
+Automate these. Report real results and say which were not run.
+
+- [ ] No token, a random token, an expired key and a revoked key get 401 with the right metadata URL
+- [ ] A token or key from one profile is refused at every other path
+- [ ] An account from another auth collection is refused
+- [ ] Collections, operations, tools and resources outside the whitelist are neither listed nor callable
+- [ ] Hidden and read-only fields are enforced, including in filter, sort and expand
+- [ ] API rules still apply, except in a `_superusers` profile
+- [ ] A CIMD sign-in works from start to finish with a real client
+- [ ] MCP tokens and keys cannot call the connection endpoints or the normal record API
+- [ ] Revoking stops the next call
+- [ ] Internal tool routes refuse direct calls
+- [ ] JS and Go tools get the right caller, and invalid input never reaches them
+- [ ] Built-in cron jobs are refused, and a job cannot run twice at once
+- [ ] One account cannot read another's job
+- [ ] Invalid configs stop startup with a clear message
+- [ ] An upgrade from the previous image works on its existing `pb_data`
+- [ ] `scripts/smoke.sh` passes on both CPU types

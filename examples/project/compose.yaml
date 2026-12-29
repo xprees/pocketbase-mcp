@@ -1,0 +1,26 @@
+# Works with Docker Compose, and as a Docker Compose resource in Coolify.
+# Put an HTTPS reverse proxy in front. publicUrl in mcp.yaml must match the public address.
+services:
+  pocketbase:
+    build: .
+    restart: unless-stopped
+    environment:
+      # Exactly 32 characters. Store it in a secret manager and keep a copy: a backup is useless without it.
+      PB_ENCRYPTION_KEY: ${PB_ENCRYPTION_KEY:?set a 32 character key}
+    expose:
+      - "8080"
+    volumes:
+      - pb_data:/pb/pb_data
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    stop_grace_period: 30s
+    # SQLite: never run two containers on this volume, not even briefly during a deploy.
+    deploy:
+      replicas: 1
+
+volumes:
+  pb_data:

@@ -1,0 +1,153 @@
+---
+name: pocketbase-mcp-project
+description: Use in a project based on the PocketBase MCP image. Covers writing mcp.yaml, whitelisting collections, admin access, adding custom MCP tools, jobs or cron triggers in JS hooks or Go, connecting clients and upgrading the image.
+---
+
+# Use the PocketBase MCP image in a project
+
+The image is PocketBase plus an MCP server. A project adds `mcp.yaml`, migrations and hooks.
+
+- For JS and Go tools, jobs and cron, read `references/custom-tools.md`.
+- For views and calculated values, use the `pocketbase-mcp-resources` skill.
+- To change the image itself, use the `pocketbase-mcp-image` skill.
+
+## Check the image first
+
+`mcp.yaml`, `mcpTool`, `mcpJob`, `mcpResource` and the Go module are this image's own features. Stock PocketBase has none of them.
+
+1. Find the image name and pinned version in the Dockerfile or compose file. If there is none, ask.
+2. Read that version's docs and `mcp.schema.json`. Where they differ from this skill, the image wins; tell the user.
+3. If the image does not exist yet, say so. The files below will not work until it is built.
+4. Before using `mcpTool` or `mcpJob`, confirm that this version supports them. If not, use a route tool.
+
+## Rules that always hold
+
+- Nothing is exposed until `mcp.yaml` lists it, including tools defined in code.
+- System collections, including `_superusers`, are never exposed as data.
+- Pin the exact image version. `edge` is for staging only.
+- One `pb_data` volume per project, with one running container per volume.
+- Secrets go in environment variables, never in `mcp.yaml`, hooks or the image.
+
+## Dockerfile
+
+```dockerfile
+FROM ghcr.io/xprees/pocketbase-mcp:0.43.3-1
+COPY mcp.yaml /pb/mcp.yaml
+COPY pb_migrations /pb/pb_migrations
+COPY pb_hooks /pb/pb_hooks
+```
+
+Mount the volume at `/pb/pb_data`. The server listens on port 8080 and runs as user 10001, which must be able to write to the volume. It does not start without `/pb/mcp.yaml`.
+
+## Configure mcp.yaml
+
+```yaml
+version: 1
+publicUrl: https://api.example.com
+
+profiles:
+  users:
+    path: /mcp
+    authCollection: users
+    auth: { cimd: true, apiKeys: false }
+    collections:
+      posts:
+        operations: [list, view, update]
+        readonlyFields: [author, status]
+        hiddenFields: [internalNotes]
+    tools:
+      - publish_post
+
+  admins:
+    path: /mcp/admin
+    authCollection: mcp_admins
+    auth: { cimd: true, apiKeys: true, apiKeyMaxDays: 30 }
+    collections:
+      posts:
+        operations: [list, view, create, update]
+    tools:
+      - publish_post
+      - name: rebuild_stats
+        description: Rebuild the statistics tables. Starts in the background.
+        cron: rebuildStats
+        scope: stats:run
+      - name: sync_orders
+        description: Fetch new orders from the shop
+        route: POST /api/custom/sync
+        scope: orders:sync
+```
+
+| Key | Meaning |
+|---|---|
+| `publicUrl` | Public HTTPS origin, without a path. Plain HTTP only for localhost |
+| `path` | MCP path of the profile. Unique, starts with `/mcp` |
+| `authCollection` | The one collection whose records may connect. Used by only one profile |
+| `auth.cimd` | OAuth sign-in with Client ID Metadata Documents |
+| `auth.dcr` | Deprecated and off by default. Turning it on opens registration for the whole server |
+| `auth.apiKeys`, `auth.apiKeyMaxDays` | Allow API keys, and their longest lifetime |
+| `operations` | Any of `list`, `view`, `create`, `update`, `delete` |
+| `readonlyFields` | Returned, but refused in writes |
+| `hiddenFields` | Never returned, and refused in writes, filters, sorts and expands |
+| `tools` | A name for a tool or job defined in code, or an object for a route or cron job |
+| `resources` | Read-only views and calculated values |
+
+Profiles do not inherit from each other. Someone who needs two profiles adds two connectors. Scopes are `COLLECTION:read`, `COLLECTION:write`, and any scope a tool declares. A scope never adds something the whitelist leaves out.
+
+Steps:
+
+1. Read the migrations or schema for real collection and field names. Do not guess.
+2. Ask who connects, and what each profile may do. Start read-only if unsure. Add `delete` only on explicit request.
+3. Mark sensitive fields as hidden: tokens, private notes, personal data.
+4. Write the file, check it against `mcp.schema.json`, start the server, and fix any error it reports.
+
+### Admin access
+
+Prefer a separate `mcp_admins` auth collection over `_superusers`. Superusers bypass API rules, so the whitelist is their only limit, and they can use API keys but not CIMD.
+
+1. Add the collection in a migration. Leave its list, view, create, update, delete and manage rules as superuser-only (null).
+2. Turn on MFA. It needs two sign-in methods, and email codes need SMTP.
+3. Add this to the rules of each exposed collection, only for the operations it needs. Join it to the existing rule with `||`, and show the user the before and after:
+
+   ```
+   @request.auth.collectionName = "mcp_admins"
+   ```
+
+4. An existing rule such as `author = @request.auth.id` can stay as it is. A rule such as `@request.auth.id != ""` already lets every signed-in account in, including `mcp_admins`; point that out.
+
+## Connect and manage clients
+
+- **OAuth:** add the profile's URL as a remote MCP server and choose OAuth with CIMD.
+- **API key:** send `Authorization: Bearer KEY`. Never put it in the URL.
+- `GET /api/mcp/connections` lists the signed-in account's apps and keys, and `DELETE /api/mcp/connections/{id}` revokes one. They need a normal PocketBase sign-in.
+- Superusers use `/api/mcp/admin/connections` for all accounts.
+
+## Upgrade
+
+1. Read the image's release notes and PocketBase's changelog for every version in between.
+2. Back up `pb_data`.
+3. Change the pinned version, and the Go module version if the project has its own binary.
+4. Test on staging with a copy of the data, then deploy. Stop the old container before the new one starts.
+5. To roll back, use the old image and the backup. The new version may have changed the database.
+
+## Checks
+
+Run these and report real results. Say which were not run.
+
+- [ ] The server starts, and the tool list of each profile holds exactly what you expect
+- [ ] A tool not listed for a profile cannot be called there
+- [ ] A token from one profile is refused at the other
+- [ ] A record blocked by an API rule stays blocked, except for `_superusers`
+- [ ] No hidden field or secret appears in any result
+- [ ] Record hooks run for edits made through MCP
+- [ ] Data survives a new container
+
+## Troubleshooting
+
+| Symptom | Likely cause |
+|---|---|
+| Server does not start | `mcp.yaml` is missing or invalid. Read the log |
+| Cannot write to `pb_data` | The volume is not writable for user 10001 |
+| Tool missing from the client | Not listed in that profile, missing scope, or the client needs to reconnect |
+| Sign-in works, then calls get 401 | `publicUrl` or `path` differs from the URL the client uses |
+| Lists are empty but data exists | The API rule does not include the profile's auth collection |
+| An app vanished from the connections list | Its sign-in expired and was cleaned up |
