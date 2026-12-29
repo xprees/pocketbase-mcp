@@ -5,12 +5,15 @@ package dispatch
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
+	"slices"
 	"sync/atomic"
 	"time"
 
@@ -18,9 +21,23 @@ import (
 )
 
 const (
-	tokenLifetime = 30 * time.Second
-	maxResponse   = 1 << 20
+	defaultTimeout = 30 * time.Second
+	maxResponse    = 1 << 20
 )
+
+type contextKey struct{}
+
+// Internal marks a request to a route that only the MCP server may call. A
+// request from outside cannot have it, because it lives in the Go context.
+type Internal struct {
+	Job any // the running job, if it is one
+}
+
+// FromContext returns nil for a request that came from outside.
+func FromContext(ctx context.Context) *Internal {
+	in, _ := ctx.Value(contextKey{}).(*Internal)
+	return in
+}
 
 // ErrTooLarge means that the response passed the size limit.
 var ErrTooLarge = errors.New("the response is too large")
@@ -38,12 +55,14 @@ func (d *Dispatcher) SetHandler(h http.Handler) { d.handler.Store(&h) }
 
 // Request is one internal call.
 type Request struct {
-	Account *core.Record
-	Origin  *http.Request // the client's request
-	Method  string
-	Path    string // escaped
-	Query   url.Values
-	Body    any
+	Account  *core.Record
+	Origin   *http.Request // the client's request
+	Method   string
+	Path     string // escaped
+	Query    url.Values
+	Body     any
+	Timeout  time.Duration // default 30 seconds
+	Internal *Internal
 }
 
 // Do returns the status and the JSON body.
@@ -59,8 +78,12 @@ func (d *Dispatcher) Do(ctx context.Context, in Request) (int, []byte, error) {
 			return 0, nil, err
 		}
 	}
-	ctx, cancel := context.WithTimeout(ctx, tokenLifetime)
+	timeout := cmp.Or(in.Timeout, defaultTimeout)
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
+	if in.Internal != nil {
+		ctx = context.WithValue(ctx, contextKey{}, in.Internal)
+	}
 	req, err := http.NewRequestWithContext(ctx, in.Method, in.Path, bytes.NewReader(body))
 	if err != nil {
 		return 0, nil, err
@@ -81,7 +104,7 @@ func (d *Dispatcher) Do(ctx context.Context, in Request) (int, []byte, error) {
 	}
 
 	// This token never leaves the server.
-	token, err := in.Account.NewStaticAuthToken(tokenLifetime)
+	token, err := in.Account.NewStaticAuthToken(timeout)
 	if err != nil {
 		return 0, nil, err
 	}
@@ -125,4 +148,24 @@ func (r *recorder) Write(p []byte) (int, error) {
 		return 0, ErrTooLarge
 	}
 	return r.body.Write(p)
+}
+
+// Message reads the text of a PocketBase error response, with the problems of
+// the fields that show allows. It is empty if raw is something else.
+func Message(raw []byte, show func(field string) bool) string {
+	var answer struct {
+		Message string         `json:"message"`
+		Data    map[string]any `json:"data"`
+	}
+	if json.Unmarshal(raw, &answer) != nil || answer.Message == "" {
+		return ""
+	}
+	message := answer.Message
+	for _, name := range slices.Sorted(maps.Keys(answer.Data)) {
+		problem, _ := answer.Data[name].(map[string]any)
+		if text, ok := problem["message"].(string); ok && show(name) {
+			message += fmt.Sprintf(" %s: %s", name, text)
+		}
+	}
+	return message
 }

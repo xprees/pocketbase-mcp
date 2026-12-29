@@ -8,7 +8,6 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
-	"slices"
 	"strconv"
 	"strings"
 
@@ -219,26 +218,14 @@ func (s *Set) do(ctx context.Context, c tool.Call, x *exposed, col *core.Collect
 }
 
 func apiError(x *exposed, col *core.Collection, status int, raw []byte) error {
-	var answer struct {
-		Message string `json:"message"`
-		Data    map[string]struct {
-			Message string `json:"message"`
-		} `json:"data"`
-	}
-	_ = json.Unmarshal(raw, &answer)
+	message := dispatch.Message(raw, func(field string) bool { return x.visible(col.Fields.GetByName(field)) })
 	switch {
 	case status == http.StatusNotFound:
 		return tool.Error("Record not found, or you may not do this with it.")
 	case status == http.StatusTooManyRequests:
 		return tool.Error("Too many requests. Wait a moment and try again.")
-	case status < 400 || status >= 500 || answer.Message == "":
-		return fmt.Errorf("the record API answered %d: %s", status, answer.Message)
-	}
-	message := answer.Message
-	for _, name := range slices.Sorted(maps.Keys(answer.Data)) {
-		if x.visible(col.Fields.GetByName(name)) {
-			message += fmt.Sprintf(" %s: %s", name, answer.Data[name].Message)
-		}
+	case status < 400 || status >= 500 || message == "":
+		return fmt.Errorf("the record API answered %d: %s", status, message)
 	}
 	return tool.Error(message)
 }

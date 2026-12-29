@@ -10,14 +10,15 @@ The image is PocketBase plus an MCP server. A project adds `mcp.yaml`, migration
 - For JS and Go tools, jobs and cron, read `references/custom-tools.md`.
 - To make the sign-in and consent pages match the project's design, read `references/sign-in-pages.md`.
 - For views and calculated values, use the `pocketbase-mcp-resources` skill.
-- To change the image itself, use the `pocketbase-mcp-image` skill.
+- To start a project, copy `assets/project` (Dockerfile, compose file, Renovate, sign-in page design). `assets/example` has a complete `mcp.yaml` with its migration and hooks, and `assets/mcp.schema.json` checks the config.
+- To change the image itself, work in its repository, `github.com/xprees/pocketbase-mcp`, which has its own skill.
 
 ## Check the image first
 
 `mcp.yaml`, `mcpTool`, `mcpJob`, `mcpResource` and the Go module are this image's own features. Stock PocketBase has none of them.
 
 1. Find the image name and pinned version in the Dockerfile or compose file. If there is none, ask.
-2. Read that version's docs and `mcp.schema.json`. Where they differ from this skill, the image wins; tell the user.
+2. Read that version's docs and `mcp.schema.json`. Where they differ from this skill, the image wins; tell the user. `npx skills update` brings the skill up to date.
 3. If the image does not exist yet, say so. The files below will not work until it is built.
 4. Before using `mcpTool` or `mcpJob`, confirm that this version supports them. If not, use a route tool.
 
@@ -92,9 +93,9 @@ profiles:
 | `readonlyFields` | Returned, but refused in writes |
 | `hiddenFields` | Never returned, and refused in writes, filters, sorts and expands |
 | `tools` | A name for a tool or job defined in code, or an object for a route or cron job |
-| `resources` | Read-only views and calculated values |
+| `resources` | Read-only views and calculated values. See the `pocketbase-mcp-resources` skill |
 
-Profiles do not inherit from each other. Someone who needs two profiles adds two connectors. Scopes are `COLLECTION:read`, `COLLECTION:write`, and any scope a tool declares. A scope never adds something the whitelist leaves out.
+Profiles do not inherit from each other. Someone who needs two profiles adds two connectors. Scopes are `COLLECTION:read`, `COLLECTION:write`, and any scope a tool or resource declares. After a new scope is added, people have to connect again to get it. A scope never adds something the whitelist leaves out.
 
 Record tools are named `OPERATION_COLLECTION`, such as `list_posts`. They return every field that is not hidden, in `mcp.yaml` or in PocketBase, so check the list again after adding a field. A filter may follow a relation only to a collection with `list`, and `expand` only to one with `view`. Tools never set files, IDs, passwords, email addresses or `verified`.
 
@@ -150,7 +151,7 @@ Run these and report real results. Say which were not run.
 | Server does not start | `mcp.yaml` is missing or invalid. Read the log |
 | Cannot write to `pb_data` | The volume is not writable for user 10001 |
 | 403 "origin not allowed" | A web page on another domain calls the MCP endpoint. Only `publicUrl` itself may |
-| Tool missing from the client | Not listed in that profile, missing scope, or the client needs to reconnect |
+| Tool missing from the client | Not listed in that profile, or the connection was made before its scope existed. Reconnect, or create a new key |
 | Sign-in works, then calls get 401 | `publicUrl` or `path` differs from the URL the client uses |
 | A superuser signs in, then tools fail | PocketBase limits superusers to certain IP addresses, and the AI app calls from its own |
 | Lists are empty but data exists | The API rule does not include the profile's auth collection |

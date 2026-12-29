@@ -2,7 +2,7 @@
 
 [PocketBase](https://ganigeorgiev.com) with an MCP server, as a Docker image and a Go module. One file, `mcp.yaml`, decides which collections, operations and tools an AI client may use.
 
-**In development.** No image has been released. Record tools, sign-in, API keys and the connected-apps page work. Custom tools and resources do not exist yet. See [PLAN.md](PLAN.md) for the decisions and progress.
+**In development.** No image has been released. Everything works except the audit log, rate limits per connection and automatic releases. See [PLAN.md](PLAN.md) for the decisions and progress.
 
 ## Try it
 
@@ -34,6 +34,26 @@ Claude needs a public HTTPS address, and the server must reach the internet to r
 
 Refused requests are listed under Logs in the dashboard.
 
+## Custom tools
+
+Define them in JS hooks, and list them in `mcp.yaml`. Go works too, in a binary of your own.
+
+| | |
+|---|---|
+| [examples/basic](examples/basic) | `mcpTool`, `mcpJob`, `mcpResource`, a cron job and a SQL view |
+| [examples/go-tools](examples/go-tools) | A tool, a job and a resource in Go |
+| [examples/project](examples/project) | Template for a project that uses the image |
+
+## Skills for coding agents
+
+They teach Claude Code, Codex, Cursor and others to write `mcp.yaml`, custom tools, resources and sign-in pages. In your project:
+
+```bash
+npx skills add xprees/pocketbase-mcp
+```
+
+Later, `npx skills update` gets the newest version. They include the project template and the config schema.
+
 ## Development
 
 Needs the Go version in `go.mod`, and Docker for the image.
@@ -43,7 +63,7 @@ scripts/check.sh
 ```
 
 ```bash
-docker build -t candidate:test . && scripts/smoke.sh --example minimal candidate:test
+docker build -t candidate:test . && scripts/smoke.sh candidate:test
 ```
 
 ## Licence

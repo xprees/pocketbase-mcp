@@ -3,8 +3,7 @@
 # It covers startup, the unauthenticated surface and persistence. Signed-in
 # behaviour belongs in the Go tests.
 # usage: smoke.sh [--example minimal|basic] IMAGE
-# CI uses "minimal" until custom tools exist (Phase 3 of PLAN.md). A release
-# must use "basic", the default.
+# "basic", the default, has custom tools and must pass before a release.
 set -euo pipefail
 example=basic
 if [[ "${1:-}" == "--example" ]]; then
@@ -116,6 +115,40 @@ if [[ "$example" == "minimal" ]]; then
   grep -q 'from the smoke test' <<<"$result" && grep -Eq '"owner":"[a-z0-9]{15}"' <<<"$result" \
     || fail "a tool creates a record and runs its hook: $result"
   pass "an API key creates a record through MCP"
+fi
+
+if [[ "$example" == "basic" ]]; then
+  # A superuser signs in, creates a key, and uses a JS job, a JS tool, a cron
+  # job and a view through it.
+  docker exec "$name" /pb/pocketbase superuser upsert smoke@example.com smoke-test-1 >/dev/null 2>&1 || fail "a superuser can be created"
+  token=$(curl -fsS "$base/api/collections/_superusers/auth-with-password" -H 'Content-Type: application/json' \
+    -d '{"identity":"smoke@example.com","password":"smoke-test-1"}' | jq -r .token) || fail "a superuser can sign in"
+  author=$(curl -fsS "$base/api/collections/users/records" -H "Authorization: $token" -H 'Content-Type: application/json' \
+    -d '{"email":"author@example.com","password":"smoke-test-1","passwordConfirm":"smoke-test-1"}' | jq -r .id) || fail "an account can be created"
+  key=$(curl -fsS "$base/api/mcp/keys" -H "Authorization: $token" -H 'Content-Type: application/json' \
+    -d '{"name":"smoke"}' | jq -r .key) || fail "a superuser can create an API key"
+
+  # call TOOL ARGUMENTS -> prints the structured result, or fails
+  call() {
+    curl -fsS "$base/mcp/admin" -H "Authorization: Bearer $key" -H 'Content-Type: application/json' \
+      -H 'Accept: application/json, text/event-stream' \
+      -d "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"$1\",\"arguments\":$2}}" \
+      | sed 's/^data: //' | jq -ec -R 'fromjson? | .result | select(.isError != true) | .structuredContent'
+  }
+  job=$(call import_posts "{\"author\":\"$author\",\"titles\":[\"One\",\"Two\"]}" | jq -r .id) || fail "a job starts"
+  for _ in $(seq 1 20); do
+    status=$(call get_job_status "{\"id\":\"$job\"}") || fail "a job has a status"
+    [[ "$(jq -r .state <<<"$status")" == "running" ]] || break
+    sleep 0.5
+  done
+  jq -e '.state == "succeeded" and .result.imported == 2' <<<"$status" >/dev/null || fail "a job ends with its result: $status"
+  pass "a job runs in the background and reports its result"
+
+  post=$(call list_posts '{}' | jq -r '.items[0].id') || fail "the records of the job are there"
+  call publish_post "{\"id\":\"$post\"}" | jq -e '.status == "published"' >/dev/null || fail "a JS tool changes a record"
+  if call publish_post "{\"id\":\"$post\"}" >/dev/null; then fail "a JS tool refuses a second call"; fi
+  call archive_old_posts '{}' | jq -e '.started' >/dev/null || fail "a cron job starts"
+  pass "JS tools and cron jobs work"
 fi
 
 docker exec "$name" sh -c 'echo keep > /pb/pb_data/.smoke'

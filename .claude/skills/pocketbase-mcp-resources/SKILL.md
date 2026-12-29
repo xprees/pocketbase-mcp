@@ -1,6 +1,6 @@
 ---
 name: pocketbase-mcp-resources
-description: Use when adding read-only MCP resources, custom views, statistics or calculated values to a PocketBase MCP image project, in JS hooks, SQL views or Go, or when implementing resource support in the image.
+description: Use when adding read-only MCP resources, custom views, statistics or calculated values to a PocketBase MCP image project, in JS hooks, SQL views or Go.
 ---
 
 # PocketBase MCP resources and calculated values
@@ -62,7 +62,7 @@ Set its list and view rules, because the rules of the source collection do not c
 author = @request.auth.id
 ```
 
-Keep an owner column in the view so that a rule can use it. Leave out private columns, because a view can reveal fields that are hidden in the source collection. The resource is served at `pb://views/author_totals`.
+Keep an owner column in the view so that a rule can use it. Leave out private columns, because a view can reveal fields that are hidden in the source collection. The resource is served at `pb://views/author_totals`, as `{"items": [...], "total": 12}`. If `total` is higher than the number of items, `maxRows` cut it off. If the profile also lists the view under `collections`, its `hiddenFields` apply here too.
 
 ## Calculated value in JavaScript
 
@@ -114,6 +114,8 @@ $app.db()
   .one(row)
 ```
 
+Options beyond the example: `timeoutSeconds`, at most 120. `asTool` defaults to `true`, `cacheScope` to `"private"`, `cacheSeconds` to 0, and `mimeType` to `"application/json"`. Every `{parameter}` in `uri` needs an entry in `params` and the other way round, and all are required. Values in an address are URL-encoded; the handler gets them decoded and validated.
+
 Each handler runs in isolation: load shared code inside it with ``require(`${__hooks}/utils.js`)``.
 
 ## Slow values
@@ -124,7 +126,7 @@ Each handler runs in isolation: load shared code inside it with ``require(`${__h
 
 ## Calculated value in Go
 
-This needs a custom build, as for Go tools. The proposed form is:
+This needs a custom build, as for Go tools:
 
 ```go
 srv.AddResource(pbmcp.Resource{
@@ -143,7 +145,7 @@ srv.AddResource(pbmcp.Resource{
 })
 ```
 
-Import `ganigeorgiev.com/pocketbase/dbx`.
+Import `ganigeorgiev.com/pocketbase/dbx`. In Go, `AsTool` is off unless you set it. `Params` describes the parameters, and `Public: true` allows shared caching.
 
 ## Safety
 
@@ -152,26 +154,6 @@ Import `ganigeorgiev.com/pocketbase/dbx`.
 - Use `cacheScope: "private"` for anything that depends on the caller. Use `"public"` only when every caller gets the same answer. If unsure, use private.
 - Limit rows and result size. Add indexes for the columns you filter on.
 - Say in the description what the value means, its unit, its time zone and how fresh it is.
-
-## Implement it in the image
-
-These facts are from MCP revision 2026-07-28; re-check them.
-
-- List and read results for resources must carry `ttlMs` and `cacheScope`. Take them from `cacheSeconds` and `cacheScope`. Default to 0 and private.
-- Report an unknown resource with error `-32602`.
-- `subscriptions/listen` replaced the older subscribe calls. Leave live updates out of the first version, and do not advertise them.
-
-Build it like this:
-
-1. Serve view resources first, through PocketBase's record API as the caller, so the view's rules apply. Accept only collections of type `view`, never system collections.
-2. List fixed addresses as resources, and addresses with parameters as resource templates.
-3. Build `mcpResource` on the same internal route mechanism as `mcpTool`, with the same registry, startup checks and refusal of direct calls. Prototype `mcpTool` first.
-4. Validate parameters against `params`. Refuse a mismatch between them and the address template at startup.
-5. For `asTool`, register a tool with the same name, input, scope and handler, marked read-only.
-6. Check profile and scope on every read. Apply the timeout, rate limit, size limit and audit entry used for tools.
-7. Do not cache results on the server across callers.
-
-Nothing technically stops a handler from writing data, so document the read-only rule and check it in review.
 
 ## Checks
 
