@@ -85,6 +85,9 @@ func (r *route) request(input map[string]any) (dispatch.Request, error) {
 		return dispatch.Request{}, tool.Error("Invalid arguments: they lead to an address that is not allowed")
 	}
 	out := dispatch.Request{Method: r.method, Path: escaped}
+	if len(r.names) > 0 {
+		out.Pattern = r.method + " " + r.path
+	}
 	if r.method != http.MethodGet && r.method != http.MethodDelete {
 		out.Body = rest
 		return out, nil

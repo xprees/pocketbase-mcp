@@ -59,6 +59,9 @@ Test each stage before the next.
 - Consent page: match `resource` to a profile and refuse unknown ones. Accept sign-in only from that profile's collection. Show the redirect host and send `Content-Security-Policy: frame-ancestors 'none'`.
 - Pages come from `internal/web`. Projects override them with `mcp_ui`, so the keys in `consentData` and `ConnectionsPage.data`, the `--mcp-*` variables, the `mcp-*` class names and the `head`, `signin-form` and `connections` partials are a public contract: add to them, but do not rename or remove. Put new sign-in methods inside `signin-fields` and `signin-script`, which both forms use, so custom pages get them without changes. Security headers and the startup check stay in Go.
 - Accept only tokens from a real sign-in (`auth.FromSignIn`) when a connection or key is created. A token from the impersonate endpoint must not become a longer-lived one.
+- Strangers can call `/authorize`, which stores rows and fetches their document. Keep its limits: query length, requests per address, requests at once, document size and rows per table.
+- Nothing before the approval may redirect to the app. The library does that for errors, so `noRedirect` shows them on our page instead. Otherwise anyone can use the server as an open redirect.
+- Show only the scheme of an app address such as `com.example.app://claude.ai`, and write other hosts in ASCII. Put nothing from an address into the security policy without checking its characters.
 - Social sign-in uses PocketBase's realtime connection, not the link between the two windows, because providers may cut it.
 - Every 401 carries `WWW-Authenticate` with the `resource_metadata` URL of that path.
 - Check the `Origin` header on the MCP paths.
@@ -67,7 +70,7 @@ Test each stage before the next.
 
 ## Record tools
 
-- `app.Save()` skips API rules and request hooks. Use PocketBase's record API as the caller, preferably inside the process, with a short-lived token. Never return or log that token.
+- `app.Save()` skips API rules and request hooks. Use PocketBase's record API as the caller, preferably inside the process, with a short-lived token. Never return or log that token. `dispatch.Middleware` removes it from the request before any hook or handler of the project runs; keep it bound to the whole router.
 - Enforce operations, fields and scopes in the MCP layer on every call. For `_superusers` this is the only barrier.
 - Refuse hidden fields in filters, sorts and expands, not only in results. Their values can be worked out from which records match.
 - An `expand` must not reach a collection outside the profile's whitelist. Filters that follow relations need the same check.

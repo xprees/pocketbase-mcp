@@ -118,6 +118,8 @@ A route tool calls the endpoint as the signed-in caller. The endpoint stays reac
 ```
 
 - Write the path exactly as in `routerAdd`. The server does not start if the route is missing.
+- A value that would select a more specific route is refused. With `/orders/{id}` and `/orders/export`, the ID `export` gives "not found".
+- `Authorization` is empty in the handler. Use `e.auth` for the caller.
 - Each `{parameter}` must be a required input. The other inputs become the JSON body, or the query of a `GET` or `DELETE` request.
 - PocketBase's own endpoints, such as `/api/collections`, and those of the MCP server are refused. Whitelist the collection instead.
 

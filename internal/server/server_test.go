@@ -104,6 +104,9 @@ func startWith(t *testing.T, publicURL, configText, hooks string) *env {
 		publicURL = e.url
 	}
 	e.app = core.NewBaseApp(core.BaseAppConfig{DataDir: t.TempDir()})
+	// The ticker of PocketBase has a data race when it is stopped after its first
+	// tick, so a test failed if a new minute began. Tests start jobs themselves.
+	e.app.OnServe().Unbind("__pbCronStart__")
 	reg := custom.NewRegistry()
 	if hooks != "" {
 		e.ok(jsvm.Register(e.app, jsvm.Config{HooksDir: hooks, MigrationsDir: t.TempDir(), HooksPoolSize: 1, OnInit: reg.BindJS}))

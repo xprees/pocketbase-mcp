@@ -81,6 +81,17 @@ jobs:
           go mod tidy
           (cd examples/go-tools && go get "ganigeorgiev.com/pocketbase/pocketbase@v${VERSION}" && go mod tidy)
           test "$(scripts/current-pocketbase.sh)" = "$VERSION"
+      # Before any new code runs, so that it cannot change what is committed.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: go-mod
+          path: |
+            go.mod
+            go.sum
+            examples/go-tools/go.mod
+            examples/go-tools/go.sum
+          if-no-files-found: error
+          retention-days: 1
       - run: scripts/check.sh
       - run: scripts/e2e.sh --install
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -103,16 +114,6 @@ jobs:
         run: |
           previous=$(scripts/previous-image.sh "${GITHUB_REPOSITORY,,}")
           scripts/upgrade.sh candidate:test "$previous"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: go-mod
-          path: |
-            go.mod
-            go.sum
-            examples/go-tools/go.mod
-            examples/go-tools/go.sum
-          if-no-files-found: error
-          retention-days: 1
 
   # Can write to the repository, so it runs none of the new code.
   commit-update:

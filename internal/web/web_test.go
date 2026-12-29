@@ -102,3 +102,26 @@ func TestProjectExample(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestAddresses(t *testing.T) {
+	dir := write(t, map[string]string{"consent.html": `{{template "head" .}}to={{.RedirectHost}};{{.ClientHost}}{{range .Scopes}}{{.}}{{end}}{{template "signin-form" .}}`})
+	for address, want := range map[string][2]string{ // shown, and allowed in the policy
+		"https://app.example.com/cb":         {"app.example.com", "https://app.example.com"},
+		"http://127.0.0.1:3118/cb":           {"127.0.0.1:3118", "http://127.0.0.1:3118"},
+		"http://[::1]:3118/cb":               {"[::1]:3118", "http://[::1]:3118"},
+		"https://claude.ai@evil.example/cb":  {"evil.example", "https://evil.example"},
+		"com.example.app:/cb":                {"com.example.app:", "com.example.app:"},
+		"com.evil.app://claude.ai/cb":        {"com.evil.app:", "com.evil.app:"},
+		"https://cl\u0430ude.ai/cb":          {"xn--clude-5ve.ai", "https://xn--clude-5ve.ai"},
+		"https://a;script-src-elem.example/": {"&#34;a;script-src-elem.example&#34;", ""},
+		"https://a,b.example/":               {"&#34;a,b.example&#34;", ""},
+	} {
+		body, csp := consent(t, dir, oauth.ConsentRequest{ClientID: "https://app.example.com/c.json", RedirectURI: address})
+		if !strings.Contains(body, "to="+want[0]+";") {
+			t.Errorf("%s is shown as %s", address, body[strings.Index(body, "to="):][:60])
+		}
+		if !strings.HasSuffix(csp, "form-action 'self' "+want[1]) {
+			t.Errorf("%s: %s", address, csp)
+		}
+	}
+}

@@ -31,6 +31,7 @@ import (
 	"github.com/xprees/pocketbase-mcp/internal/connections"
 	"github.com/xprees/pocketbase-mcp/internal/custom"
 	"github.com/xprees/pocketbase-mcp/internal/dispatch"
+	"github.com/xprees/pocketbase-mcp/internal/limit"
 	"github.com/xprees/pocketbase-mcp/internal/oauth"
 	"github.com/xprees/pocketbase-mcp/internal/oauth/oidc"
 	"github.com/xprees/pocketbase-mcp/internal/records"
@@ -76,7 +77,7 @@ type server struct {
 	crons      *custom.Crons
 	audit      *audit.Log
 	sdkLogger  *slog.Logger
-	limits     map[string]*audit.Limiter // by profile
+	limits     map[string]*limit.Limiter // by profile
 }
 
 // Serve mounts the MCP server and then lets PocketBase start. It must run in
@@ -98,11 +99,13 @@ func serve(e *core.ServeEvent, cfg *config.Config, reg *custom.Registry, client 
 	if s.audit, err = audit.New(e.App, cfg.AuditDays); err != nil {
 		return err
 	}
-	s.limits = map[string]*audit.Limiter{}
+	s.limits = map[string]*limit.Limiter{}
 	for _, p := range cfg.Sorted() {
-		s.limits[p.Name] = audit.NewLimiter(p.RateLimit)
+		s.limits[p.Name] = limit.New(p.RateLimit)
 	}
+	e.Router.Bind(s.dispatcher.Middleware())
 	reg.Mount(e.Router)
+	s.crons.Mount(e.Router)
 	ui, err := web.New(web.DefaultDir(s.app), s.app.IsDev())
 	if err != nil {
 		return err

@@ -382,6 +382,39 @@ func Run(t *testing.T, create New) {
 		check(t, a.location.Query().Get("code") == "", "a denied request was approved later")
 	})
 
+	run("simultaneous approvals give one code", func(t *testing.T) {
+		e := start(t)
+		e.authorize(users, nil)
+		codes := make(chan string)
+		for range 8 {
+			go func() { codes <- e.decide(oauth.DecisionApprove, e.User).location.Query().Get("code") }()
+		}
+		n := 0
+		for range 8 {
+			if <-codes != "" {
+				n++
+			}
+		}
+		check(t, n == 1, "%d codes", n)
+	})
+
+	run("strangers cannot fill the disk", func(t *testing.T) {
+		e := start(t)
+		a := e.authorize(users, map[string]string{"state": strings.Repeat("s", 10_000)})
+		check(t, a.status == http.StatusRequestURITooLong, "long request: %+v", a)
+		large := "https://large.example.com/client.json"
+		e.fetched.docs[large] = document(large, map[string]any{"contacts": []string{strings.Repeat("x", 50_000)}})
+		a = e.authorize(users, map[string]string{"client_id": large})
+		check(t, a.status >= 400 && a.location.String() == "", "large document: %d", a.status)
+		limited := false
+		for range 100 {
+			if limited = e.authorize(users, nil).status == http.StatusTooManyRequests; limited {
+				break
+			}
+		}
+		check(t, limited, "no limit")
+	})
+
 	run("a finished consent page cannot be used again", func(t *testing.T) {
 		e := start(t)
 		e.code(users, e.User)
@@ -415,23 +448,19 @@ func Run(t *testing.T, create New) {
 			changes  map[string]string
 			want     string
 		}{
-			"unknown resource":       {"https://evil.example.com/mcp", nil, "invalid_target"},
+			"unknown resource":       {"https://evil.example.com/mcp", nil, "invalid target"},
 			"no resource":            {"", map[string]string{"resource": ""}, ""},
-			"no PKCE":                {users, map[string]string{"code_challenge": "", "code_challenge_method": ""}, "invalid_request"},
-			"plain PKCE":             {users, map[string]string{"code_challenge_method": "plain"}, "invalid_request"},
-			"unknown scope":          {users, map[string]string{"scope": "posts:read nonsense"}, "invalid_scope"},
-			"scope of other profile": {users, map[string]string{"scope": "posts:delete"}, "invalid_scope"},
-			"OpenID scope":           {users, map[string]string{"scope": "openid posts:read"}, "invalid_scope"},
-			"implicit flow":          {users, map[string]string{"response_type": "token"}, "invalid_request"},
+			"no PKCE":                {users, map[string]string{"code_challenge": "", "code_challenge_method": ""}, "invalid request"},
+			"plain PKCE":             {users, map[string]string{"code_challenge_method": "plain"}, "invalid request"},
+			"unknown scope":          {users, map[string]string{"scope": "posts:read nonsense"}, "invalid scope"},
+			"scope of other profile": {users, map[string]string{"scope": "posts:delete"}, "not available here"},
+			"OpenID scope":           {users, map[string]string{"scope": "openid posts:read"}, "invalid scope"},
+			"implicit flow":          {users, map[string]string{"response_type": "token"}, "response_type"},
+			"form response":          {users, map[string]string{"response_mode": "form_post", "code_challenge": ""}, "response mode"},
 		} {
+			// Nobody has agreed to go to the app yet, so the browser stays here.
 			a := e.authorize(tc.resource, tc.changes)
-			got := a.location.Query().Get("error")
-			if got == "" {
-				fragment, _ := url.ParseQuery(a.location.Fragment) // where the implicit flow expects it
-				got = fragment.Get("error")
-			}
-			refused := a.body != "consent page" && (got != "" || a.status >= 400)
-			check(t, refused && (tc.want == "" || got == tc.want), "%s: got %q, %+v", name, got, a)
+			check(t, a.status == http.StatusBadRequest && a.location.String() == "" && strings.Contains(a.body, tc.want), "%s: %+v", name, a)
 		}
 		e.authorize(users, map[string]string{"scope": ""})
 		check(t, fmt.Sprint(e.ui.last.Scopes) == "[posts:read posts:write]", "without a scope: %v", e.ui.last.Scopes)
@@ -446,7 +475,7 @@ func Run(t *testing.T, create New) {
 			"resource": {users, admins}, "code_challenge": {base64.RawURLEncoding.EncodeToString(sum[:])}, "code_challenge_method": {"S256"},
 		}
 		a := e.read(e.client.Get(e.URL + oauth.PathPrefix + "/authorize?" + q.Encode()))
-		check(t, a.location.Query().Get("error") == "invalid_target", "%+v", a)
+		check(t, a.status == http.StatusBadRequest && a.location.String() == "" && strings.Contains(a.body, "resource"), "%+v", a)
 	})
 
 	run("bad code redemptions", func(t *testing.T) {

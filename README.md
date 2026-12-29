@@ -57,7 +57,7 @@ Later, `npx skills update` gets the newest version. They include the project tem
 ## Run it in production
 
 - **HTTPS:** put a reverse proxy in front. `publicUrl` must be exactly the public address.
-- **Limits:** each app or key may send 120 requests a minute. Change it with `rateLimit` in a profile. Also turn on PocketBase's own rate limits in the dashboard, which cover the sign-in pages, and set the trusted proxy header there. Without that header, all visitors count as one.
+- **Limits:** each app or key may send 120 requests a minute. Change it with `rateLimit` in a profile. Each address may open the sign-in page 60 times a minute. Also turn on PocketBase's own rate limits in the dashboard, which cover the sign-in pages, and set the trusted proxy header there. Without that header, all visitors count as one.
 - **Audit log:** the collection `_mcpAudit` in the dashboard says which account and app called which tool or resource, on which record, and whether it worked. It never holds inputs or results. Entries stay for 30 days; change that with `auditDays`.
 - **Encryption:** set `PB_ENCRYPTION_KEY` to 32 characters, and keep a copy outside the server.
 - **Backups:** turn on automatic backups in the dashboard and store them elsewhere, such as in S3. To restore one, unpack it into an empty `pb_data` volume that user 10001 can write to, then start the same image version.

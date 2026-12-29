@@ -59,7 +59,8 @@ internal/apikeys      create, verify, revoke
 internal/dispatch     in-process calls to the PocketBase router as the caller
 internal/records      record tools
 internal/custom       registry, JS bindings, routes, jobs, cron, resources
-internal/audit        audit log and rate limits
+internal/audit        audit log
+internal/limit        rate limits
 internal/connections  list and revoke apps and keys
 internal/web          consent and connected-apps pages, embedded in the binary
 internal/migrations   our system collections, registered as PocketBase system migrations
@@ -181,7 +182,8 @@ Each phase ends with its tests passing and a pull request.
 - [x] Browser tests of the sign-in page (password, email code, MFA, social) in CI and Nightly. `scripts/e2e.sh`
 - [x] Load test, and a backup restored into a fresh container
 - [x] README, security policy and upgrade guide
-- [ ] Security review by someone who did not write the code
+- [x] Security review by a separate AI agent that did not write the code. Its three medium findings and all low ones are fixed, each with a test where one is possible
+- [ ] Security review by a person, or a decision to release without one
 - [x] Nightly, Release and Publish workflows from the handoff package
 - [ ] First release, then one full Nightly run
 
