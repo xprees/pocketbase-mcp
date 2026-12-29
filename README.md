@@ -6,7 +6,7 @@
 
 ## Try it
 
-[examples/minimal](examples/minimal) lets people read, create and change their own notes.
+[examples/minimal](examples/minimal) lets people read, create, change and delete their own notes.
 
 ```bash
 docker compose -f examples/minimal/compose.yaml up --build -d

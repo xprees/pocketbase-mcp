@@ -9,5 +9,5 @@ profiles:
     auth: { cimd: true, apiKeys: true, apiKeyMaxDays: 30 }
     collections:
       notes:
-        operations: [list, view, create, update]
+        operations: [list, view, create, update, delete]
         readonlyFields: [owner]
