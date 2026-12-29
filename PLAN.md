@@ -1,0 +1,175 @@
+# Implementation plan
+
+Builds on `HANDOFF.md` and its skills. Where they differ, this plan wins, and the handoff files are corrected in the same pull request as the code.
+
+## 1. Decisions
+
+| Topic | Decision |
+|---|---|
+| Repository and image | `github.com/xprees/pocketbase-mcp`, `ghcr.io/xprees/pocketbase-mcp`, public, MIT |
+| OAuth server | `luikyv/go-oidc`, pinned, behind our own interface |
+| Admin access | A separate `mcp_admins` collection. `_superusers` cannot be used for a profile |
+| API keys | Account owners and superusers can create them. `mcp.yaml` sets who may, per profile |
+| New PocketBase versions | Nightly publishes every stable version, minor ones included, once all tests pass |
+| Database upgrades | Applied automatically at startup. No local copy is made first; the README tells people to back up |
+
+Assumed. Say so if any is wrong:
+
+- The consent page supports every built-in sign-in method: password, email codes, MFA and social providers.
+- Changing a password stops that account's OAuth connections **and** its API keys.
+- Access tokens last 15 minutes, refresh tokens 30 days from last use.
+- Record tools return file names but cannot upload files in the first version.
+- No Docker Hub copy.
+- One pull request per phase.
+
+## 2. What the prototypes showed
+
+Throwaway code on PocketBase v0.43.3, MCP Go SDK v1.9.1 and go-oidc v0.27.0. All of this worked:
+
+- An MCP client connected with revision 2026-07-28. Bad tokens reached our handler once `pbRejectUnknownToken` was unbound.
+- Record updates made through the in-process router obeyed API rules and fired request hooks as the caller.
+- `mcpTool`, and a basic `mcpJob` handler, can be built on `routerAdd` through the `jsvm` `OnInit` hook.
+- go-oidc ran on PocketBase collections: CIMD, consent, PKCE, code redemption, refresh rotation, reuse detection, per-profile resources and password-change revocation.
+- In 20 rounds of 8 concurrent redemptions, no code succeeded more than once.
+
+Not tested yet: a real Claude sign-in, go-oidc's own protection when fetching client documents, social sign-in, Docker builds, and every workflow.
+
+## 3. Corrections to the handoff
+
+1. **Default branch.** The repository is empty and set to `master`; the workflows need `main`.
+2. **Smoke test timing.** The example config lists custom tools, and unknown tools stop startup, so `smoke.sh` cannot pass before custom tools exist. Phases 1 and 2 use `examples/minimal`; the full example joins in Phase 3.
+3. **Rate limits.** In-process calls still pass through PocketBase's rate limiter. We forward the real client address so its limits stay correct, and add our own limit per connection.
+4. **Internal routes.** Guard them with a private Go context value instead of a secret header. Outside requests cannot set it, and there is no secret to leak.
+5. **Cache hints.** When `cacheScope` is unset, the MCP SDK fills in the protocol default, `public`. We always set it, `private` by default.
+6. **Superusers.** Remove `_superusers` as an `authCollection` from the schema, skills and tests.
+7. **OAuth.** Replace the `velastack/pocketbase-oauth` instructions with section 5.
+8. **Go versions.** Tags such as `v0.43.3-1` count as pre-releases in Go. The docs tell importers to pin the exact version.
+
+## 4. Structure
+
+```
+cmd/pocketbase/       binary, --version, "mcp keys" command
+pbmcp.go              public API: Register, MustRegister, AddTool, AddJob, AddResource
+internal/config       load, schema check, checks against the database
+internal/oauth        AuthServer interface and shared contract tests
+internal/oauth/oidc   the only package that imports go-oidc
+internal/auth         bearer token -> caller, profile, scopes
+internal/apikeys      create, verify, revoke
+internal/dispatch     in-process calls to the PocketBase router as the caller
+internal/records      record tools
+internal/custom       registry, JS bindings, jobs, cron, resources
+internal/connections  list and revoke apps and keys
+internal/web          consent and connected-apps pages, embedded in the binary
+internal/migrations   our system collections
+```
+
+A request goes: token -> profile -> scope -> whitelist -> input validation -> PocketBase router or custom handler -> audit log.
+
+## 5. OAuth behind an interface
+
+```go
+type AuthServer interface {
+    Mount(r *router.Router[*core.RequestEvent]) error
+    VerifyToken(ctx context.Context, token string) (*Identity, error)
+    ListGrants(ctx context.Context, account *core.Record) ([]Grant, error)
+    RevokeGrant(ctx context.Context, id string) error
+}
+```
+
+`Identity` and `Grant` are our own types. A shared test suite runs against any implementation, so the library can be replaced. Replacing it would sign connected apps out.
+
+Rules for the go-oidc adapter:
+
+- Store only hashes of codes and tokens, in system collections.
+- Save grants with a version check, so two simultaneous redemptions or refreshes cannot both succeed.
+- Reusing an old refresh token revokes the grant.
+- Store a hash of the account's token key in the grant and compare it on every check.
+- Accept `http://localhost:PORT` only when the client's document lists that path without a port.
+- Use its default protected HTTP client for client documents.
+- Serve our own trimmed metadata, and do not mount the OpenID endpoints.
+- Require one known resource, and check that the account belongs to that profile's collection.
+
+## 6. API keys
+
+```yaml
+auth:
+  cimd: true
+  apiKeys: true
+  apiKeyMaxDays: 30
+  apiKeyCreators: [owner, superuser]   # default: both
+```
+
+- `owner`: a signed-in account creates keys for itself, on the connected-apps page or with `POST /api/mcp/keys`.
+- `superuser`: creates keys for an account in the profile's collection, with `POST /api/mcp/admin/keys` or `pocketbase mcp keys create`.
+- The list must not be empty when `apiKeys` is on. Setting it while `apiKeys` is off is a config error.
+- Removing a creator blocks new keys only. Existing keys work until they expire or are revoked.
+- Owners can always revoke their own keys, and superusers can revoke any.
+- Each key records who created it. It is shown once, stored as a hash, and limited to the profile's scopes.
+- MCP tokens and API keys cannot create keys.
+
+## 7. Phases
+
+Each phase ends with its tests passing and a pull request.
+
+### Phase 0: foundation
+
+- [ ] Create `main`; add the handoff files, licence, and skills in `.claude/skills`; replace `OWNER/REPO`
+- [ ] Go module and binary with `jsvm` and `migratecmd`, without self-update
+- [ ] `AuthServer` interface, go-oidc adapter and contract tests, rebuilt properly from the prototype
+- [ ] Sign in with real Claude against a staging server
+
+**Done when:** CI is green on the foundation, and Claude completes sign-in. If go-oidc fails here, only the adapter changes.
+
+### Phase 1: records and keys
+
+- [ ] Config loader, with errors that name the bad key
+- [ ] Profiles, one MCP endpoint each, and protected-resource metadata
+- [ ] Record tools with operation, field, filter, sort and expand checks
+- [ ] API keys and `apiKeyCreators`
+
+**Done when:** a client with an API key can use exactly what `mcp.yaml` lists, and `examples/minimal` starts in the image.
+
+### Phase 2: sign-in and connections
+
+- [ ] Consent page with all enabled sign-in methods
+- [ ] Connection endpoints, connected-apps page and key management
+- [ ] Sign-in from start to finish with Claude and one other client
+
+**Done when:** revoking an app or key stops its next call, and every profile isolation test passes.
+
+### Phase 3: custom logic
+
+- [ ] Route tools, `mcpTool`, cron triggers and jobs
+- [ ] View resources and `mcpResource`
+- [ ] Go API, tested from a separate module
+
+**Done when:** `scripts/smoke.sh` passes with the full example.
+
+### Phase 4: production
+
+- [ ] Audit log, rate limits, timeouts and size limits
+- [ ] Upgrade test: start the new image on data made by the previous one. Add it to CI, Nightly and Release. The first release has no previous image, so it uses a saved test database
+- [ ] Failed-migration test: nothing is applied and the server does not start
+- [ ] Load test, and a backup restored into a fresh container
+- [ ] README, security policy and upgrade guide
+- [ ] Security review by someone who did not write the code
+- [ ] First release, then one full Nightly run
+
+**Done when:** the test list in the image skill passes and the first image is published.
+
+## 8. Main risks
+
+| Risk | Response |
+|---|---|
+| go-oidc marks CIMD as experimental and is pre-1.0 | Pin it, run the contract tests on every update, keep it behind the interface |
+| A PocketBase minor version passes tests but behaves differently | Run `edge` on staging. Projects stay pinned |
+| An upgrade must be undone without a backup | Not recoverable by us. Release notes and README say to back up first |
+| Social sign-in on the consent page is complex | Build password, codes and MFA first, then social providers |
+| Hidden values leak through filters or expands | Allow only listed fields, and test each route to them |
+
+## 9. Needed from the owner
+
+1. Permission to create `main` with a first commit, then make it the default branch in the GitHub settings.
+2. A public HTTPS staging address for the Claude sign-in test in Phase 0.
+3. A reviewer for the security review in Phase 4.
+4. Before the first release: the repository settings from section 7 of the handoff.
