@@ -16,6 +16,7 @@ type Tool struct {
 	Name        string
 	Description string
 	Scope       string
+	Collection  string         // only for record tools, whose "id" is then a record ID
 	Input       map[string]any // JSON Schema of an object
 	Annotations *mcp.ToolAnnotations
 	Call        func(ctx context.Context, c Call) (any, error)

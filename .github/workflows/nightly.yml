@@ -1,0 +1,213 @@
+name: Nightly
+
+# Every midnight (UTC): look for a new PocketBase version, test our code against
+# it, then publish a new image. Nothing is published when a test fails.
+
+on:
+  schedule:
+    - cron: "0 0 * * *"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "PocketBase version to move to, such as 0.43.4. Empty means the newest."
+        required: false
+        type: string
+
+permissions: {}
+
+# Shared with the Release workflow, so two releases never overlap.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    # The bump is pushed to main, so runs from other branches do nothing.
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: read
+    outputs:
+      action: ${{ steps.plan.outputs.action }}
+      current: ${{ steps.plan.outputs.current }}
+      latest: ${{ steps.plan.outputs.latest }}
+      tag: ${{ steps.plan.outputs.tag }}
+      scan: ${{ steps.plan.outputs.scan }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: plan
+        env:
+          REQUESTED: ${{ inputs.version }}
+          GHCR_USER: ${{ github.actor }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          latest=${REQUESTED#v}
+          if [[ -z "$latest" ]]; then latest=$(scripts/latest-pocketbase.sh); fi
+          scripts/plan-nightly.sh "$latest" "${GITHUB_REPOSITORY,,}" > plan.txt
+          cat plan.txt >> "$GITHUB_OUTPUT"
+          { echo '```'; cat plan.txt; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
+
+  # Runs new third-party code, so it gets a read-only token.
+  test-update:
+    needs: plan
+    if: needs.plan.outputs.action == 'update'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          check-latest: true
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+      - name: Update PocketBase
+        env:
+          VERSION: ${{ needs.plan.outputs.latest }}
+        run: |
+          go get "ganigeorgiev.com/pocketbase/pocketbase@v${VERSION}"
+          go mod tidy
+          (cd examples/go-tools && go get "ganigeorgiev.com/pocketbase/pocketbase@v${VERSION}" && go mod tidy)
+          test "$(scripts/current-pocketbase.sh)" = "$VERSION"
+      - run: scripts/check.sh
+      - run: scripts/e2e.sh --install
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          load: true
+          tags: candidate:test
+      - run: scripts/smoke.sh --example minimal candidate:test
+      - run: scripts/smoke.sh --example basic candidate:test
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Upgrade test
+        env:
+          GHCR_USER: ${{ github.actor }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          previous=$(scripts/previous-image.sh "${GITHUB_REPOSITORY,,}")
+          scripts/upgrade.sh candidate:test "$previous"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: go-mod
+          path: |
+            go.mod
+            go.sum
+            examples/go-tools/go.mod
+            examples/go-tools/go.sum
+          if-no-files-found: error
+          retention-days: 1
+
+  # Can write to the repository, so it runs none of the new code.
+  commit-update:
+    needs: [plan, test-update]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: go-mod
+          path: ${{ runner.temp }}/go-mod
+      - name: Commit and tag
+        env:
+          VERSION: ${{ needs.plan.outputs.latest }}
+          TAG: ${{ needs.plan.outputs.tag }}
+          BRANCH: main
+        run: |
+          files=(go.mod go.sum examples/go-tools/go.mod examples/go-tools/go.sum)
+          for file in "${files[@]}"; do cp "$RUNNER_TEMP/go-mod/$file" "$file"; done
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add "${files[@]}"
+          git commit -m "chore: update PocketBase to v${VERSION}"
+          git tag -a "$TAG" -m "PocketBase v${VERSION}"
+          # Both or neither. If main moved meanwhile this fails, and the next run retries.
+          git push --atomic origin "HEAD:refs/heads/${BRANCH}" "refs/tags/${TAG}"
+
+  publish:
+    needs: [plan, commit-update]
+    if: >-
+      !cancelled() && needs.plan.result == 'success' &&
+      (needs.commit-update.result == 'success' || needs.plan.outputs.action == 'publish')
+    permissions:
+      contents: write
+      packages: write
+      id-token: write
+      attestations: write
+    uses: ./.github/workflows/publish.yml
+    with:
+      tag: ${{ needs.plan.outputs.tag }}
+
+  # New vulnerabilities appear in images that have not changed.
+  scan-published:
+    needs: plan
+    if: needs.plan.outputs.scan != '' && needs.plan.outputs.action != 'update'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Pull the published image
+        env:
+          VERSION: ${{ needs.plan.outputs.scan }}
+        run: |
+          docker pull "ghcr.io/${GITHUB_REPOSITORY,,}:${VERSION}"
+          docker tag "ghcr.io/${GITHUB_REPOSITORY,,}:${VERSION}" published:scan
+      - uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6 # v7.4.3
+        with:
+          image: published:scan
+          severity-cutoff: high
+          only-fixed: true
+          output-format: table
+
+  report:
+    needs: [plan, test-update, commit-update, publish, scan-published]
+    if: always() && needs.plan.result != 'skipped'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: scripts/report-nightly.sh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          FAILED: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}
+          DETAILS: |
+            PocketBase now: ${{ needs.plan.outputs.current }}
+            PocketBase target: ${{ needs.plan.outputs.latest }}
+            plan: ${{ needs.plan.result }}
+            test-update: ${{ needs.test-update.result }}
+            commit-update: ${{ needs.commit-update.result }}
+            publish: ${{ needs.publish.result }}
+            scan-published: ${{ needs.scan-published.result }}

@@ -2,7 +2,7 @@
 
 [PocketBase](https://ganigeorgiev.com) with an MCP server, as a Docker image and a Go module. One file, `mcp.yaml`, decides which collections, operations and tools an AI client may use.
 
-**In development.** No image has been released. Everything works except the audit log, rate limits per connection and automatic releases. See [PLAN.md](PLAN.md) for the decisions and progress.
+**Before the first release.** The code is complete, but no image has been published yet. See [PLAN.md](PLAN.md) for the decisions and progress.
 
 ## Try it
 
@@ -54,6 +54,27 @@ npx skills add xprees/pocketbase-mcp
 
 Later, `npx skills update` gets the newest version. They include the project template and the config schema.
 
+## Run it in production
+
+- **HTTPS:** put a reverse proxy in front. `publicUrl` must be exactly the public address.
+- **Limits:** each app or key may send 120 requests a minute. Change it with `rateLimit` in a profile. Also turn on PocketBase's own rate limits in the dashboard, which cover the sign-in pages, and set the trusted proxy header there. Without that header, all visitors count as one.
+- **Audit log:** the collection `_mcpAudit` in the dashboard says which account and app called which tool or resource, on which record, and whether it worked. It never holds inputs or results. Entries stay for 30 days; change that with `auditDays`.
+- **Encryption:** set `PB_ENCRYPTION_KEY` to 32 characters, and keep a copy outside the server.
+- **Backups:** turn on automatic backups in the dashboard and store them elsewhere, such as in S3. To restore one, unpack it into an empty `pb_data` volume that user 10001 can write to, then start the same image version.
+- **Containers:** only one may use a volume. Stop the old one before you start the new one.
+
+[SECURITY.md](SECURITY.md) says how to report a problem, and what the server cannot protect against.
+
+### Upgrade
+
+An image version such as `0.43.3-1` is the PocketBase version, then our revision. New PocketBase versions are published within a day, once all tests pass. `edge` always points to the newest image, for a staging server only.
+
+1. Read the release notes, and PocketBase's changelog for every version in between.
+2. Back up `pb_data`. This is the only way back.
+3. Change the pinned version, try it on staging with a copy of the data, then deploy.
+
+The database is migrated when the server starts. If a migration fails, nothing is changed and the server does not start. To go back later, use the old image together with the backup.
+
 ## Development
 
 Needs the Go version in `go.mod`, and Docker for the image.
@@ -63,8 +84,10 @@ scripts/check.sh
 ```
 
 ```bash
-docker build -t candidate:test . && scripts/smoke.sh candidate:test
+docker build -t candidate:test . && scripts/smoke.sh candidate:test && scripts/upgrade.sh candidate:test
 ```
+
+`scripts/e2e.sh` runs the sign-in pages in a browser. It also needs Node.
 
 ## Licence
 

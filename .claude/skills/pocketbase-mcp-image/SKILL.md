@@ -28,6 +28,8 @@ The owner approved these. Do not relax one without asking.
 - Since v0.42.0 the `pbRejectUnknownToken` middleware returns 401 for tokens PocketBase did not issue. Unbind it on the MCP paths only, with `apis.DefaultRejectUnknownTokenMiddlewareId`, and authenticate every request in the handler.
 - `github.com/luikyv/go-oidc` (MIT, v0.27.0) is the OAuth server. Its CIMD support is marked experimental. Only `internal/oauth/oidc` may import it; everything else uses `oauth.AuthServer`. Run `oauthtest` on every update.
 - Its `Introspect` also accepts refresh tokens, and it fetches `sector_identifier_uri` from a client document without its own address check. The adapter covers both, and tests guard them.
+- The MCP SDK logs a session for every request at the info level. `internal/server/log.go` drops those.
+- A binary in the temp directory starts in dev mode, which prints every SQL query. Use `--dev=false` in tests and measurements.
 - The MCP SDK runs tool handlers in their own goroutine. A panic there stops the whole server, so `internal/server` recovers from it.
 - Go's regular expressions have no lookahead, so `mcp.schema.json` must not use it.
 - `Any("/mcp")` conflicts with the static file route and stops startup. Register each method separately.
@@ -125,13 +127,17 @@ Return id, type, profile, app or key name, scopes, created, last used, and for k
 
 ## Audit log
 
-Log profile, caller, app or key, tool, collection, record ID, result and time. Do not log tokens, secrets, hidden values or full inputs.
+`internal/audit` logs profile, caller, app or key, tool or resource, collection, record ID, outcome and time in `_mcpAudit`. `internal/server/watch.go` sees every message, so calls of unknown tools are logged too. Do not log tokens, secrets, hidden values, inputs or error texts.
+
+- Entries are written in groups every two seconds, so calls do not wait. A crash can lose the last ones.
+- Only the first refusal per minute by the rate limit is logged, or a client could fill the disk.
+- The rate limit lives in memory. A restart resets it, which is fine with one container.
 
 ## Releases
 
 - Tags are `vPOCKETBASE-REVISION` in git and `POCKETBASE-REVISION` for the image, such as `0.43.3-1`. Never reuse or move one.
 - **Nightly** moves to new PocketBase versions. **Release** publishes our own changes. Do not push images by hand.
-- `scripts/check.sh` and `scripts/smoke.sh` decide whether an image may be published. Extend them with new features. Never skip or weaken one to get a release out.
+- `scripts/check.sh`, `e2e.sh`, `smoke.sh` and `upgrade.sh` decide whether an image may be published. Extend them with new features. Never skip or weaken one to get a release out.
 - When Nightly opens an issue: read the failed job, read PocketBase's changelog, fix the code on a branch with the new version in `go.mod`, merge, then run Release.
 - If only the publish job failed, the next night finishes it, or re-run the failed job.
 - When the scan finds a vulnerability, update the base image or Go version, then run Release.
@@ -156,5 +162,5 @@ Automate these. Report real results and say which were not run.
 - [ ] Built-in cron jobs are refused, and a job cannot run twice at once
 - [ ] One account cannot read another's job
 - [ ] Invalid configs stop startup with a clear message
-- [ ] An upgrade from the previous image works on its existing `pb_data`
+- [ ] An upgrade from the previous image works on its existing `pb_data`, and so does one from `testdata/saved`
 - [ ] `scripts/smoke.sh` passes on both CPU types

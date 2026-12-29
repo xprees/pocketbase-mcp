@@ -110,7 +110,10 @@ func startWith(t *testing.T, publicURL, configText, hooks string) *env {
 	}
 	e.ok(e.app.Bootstrap())
 	e.ok(e.app.RunAllMigrations())
-	t.Cleanup(func() { _ = e.app.ResetBootstrapState() })
+	t.Cleanup(func() {
+		_ = e.app.OnTerminate().Trigger(&core.TerminateEvent{App: e.app}) // ends the audit log
+		_ = e.app.ResetBootstrapState()
+	})
 
 	users, err := e.app.FindCollectionByNameOrId("users")
 	e.ok(err)

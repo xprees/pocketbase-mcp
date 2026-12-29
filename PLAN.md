@@ -32,7 +32,7 @@ Throwaway code on PocketBase v0.43.3, MCP Go SDK v1.9.1 and go-oidc v0.27.0. All
 - go-oidc ran on PocketBase collections: CIMD, consent, PKCE, code redemption, refresh rotation, reuse detection, per-profile resources and password-change revocation.
 - In 20 rounds of 8 concurrent redemptions, no code succeeded more than once.
 
-Not tested yet: a real Claude sign-in, social sign-in, and the Nightly, Release and Publish workflows. Those three are added in Phase 4.
+Not tested yet: a real Claude sign-in, social sign-in, and the Nightly, Release and Publish workflows. Those three were added in Phase 4.
 
 ## 3. Corrections to the handoff
 
@@ -59,6 +59,7 @@ internal/apikeys      create, verify, revoke
 internal/dispatch     in-process calls to the PocketBase router as the caller
 internal/records      record tools
 internal/custom       registry, JS bindings, routes, jobs, cron, resources
+internal/audit        audit log and rate limits
 internal/connections  list and revoke apps and keys
 internal/web          consent and connected-apps pages, embedded in the binary
 internal/migrations   our system collections, registered as PocketBase system migrations
@@ -174,14 +175,14 @@ Each phase ends with its tests passing and a pull request.
 
 ### Phase 4: production
 
-- [ ] Audit log and rate limits. Timeouts and size limits exist since Phase 3
-- [ ] Upgrade test: start the new image on data made by the previous one. Add it to CI, Nightly and Release. The first release has no previous image, so it uses a saved test database
-- [ ] Failed-migration test: nothing is applied and the server does not start
-- [ ] Browser tests of the sign-in page (password, email code, MFA, social) in CI and Nightly. They were run by hand in Phase 2
-- [ ] Load test, and a backup restored into a fresh container
-- [ ] README, security policy and upgrade guide
+- [x] Audit log and rate limits. Timeouts and size limits exist since Phase 3
+- [x] Upgrade test, in CI, Nightly and Release: the new image starts on the data of the previous one, and on a saved database from before the first release
+- [x] Failed-migration test: nothing is applied and the server does not start
+- [x] Browser tests of the sign-in page (password, email code, MFA, social) in CI and Nightly. `scripts/e2e.sh`
+- [x] Load test, and a backup restored into a fresh container
+- [x] README, security policy and upgrade guide
 - [ ] Security review by someone who did not write the code
-- [ ] Nightly, Release and Publish workflows from the handoff package
+- [x] Nightly, Release and Publish workflows from the handoff package
 - [ ] First release, then one full Nightly run
 
 **Done when:** the test list in the image skill passes and the first image is published.

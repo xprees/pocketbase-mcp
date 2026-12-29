@@ -36,6 +36,7 @@ const (
 type Config struct {
 	Version   int                 `yaml:"version"`
 	PublicURL string              `yaml:"publicUrl"`
+	AuditDays int                 `yaml:"auditDays"`
 	Profiles  map[string]*Profile `yaml:"profiles"`
 }
 
@@ -44,6 +45,7 @@ type Profile struct {
 	Path           string                 `yaml:"path"`
 	AuthCollection string                 `yaml:"authCollection"`
 	Auth           Auth                   `yaml:"auth"`
+	RateLimit      int                    `yaml:"rateLimit"` // calls per minute and connection
 	Collections    map[string]*Collection `yaml:"collections"`
 	Tools          []*Tool                `yaml:"tools"`
 	Resources      []*Resource            `yaml:"resources"`
@@ -178,9 +180,15 @@ func Parse(raw, schema []byte, publicURL string) (*Config, error) {
 		c.PublicURL = publicURL
 	}
 
+	if c.AuditDays == 0 {
+		c.AuditDays = 30
+	}
 	paths, collections := map[string]string{}, map[string]string{}
 	for name, p := range c.Profiles {
 		p.Name = name
+		if p.RateLimit == 0 {
+			p.RateLimit = 120
+		}
 		if p.Auth.APIKeyMaxDays == 0 {
 			p.Auth.APIKeyMaxDays = 90
 		}
