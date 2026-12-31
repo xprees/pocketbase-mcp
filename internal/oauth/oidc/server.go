@@ -64,6 +64,7 @@ func New(cfg oauth.Config) (oauth.AuthServer, error) {
 		httpClient = newHTTPClient()
 	}
 	getHTTPClient := func(context.Context) *http.Client { return httpClient }
+	documentClient := forClientDocuments(httpClient)
 
 	var scopes []goidc.Scope
 	for _, scope := range cfg.AllScopes() {
@@ -107,7 +108,7 @@ func New(cfg oauth.Config) (oauth.AuthServer, error) {
 		provider.WithResourceIndicators(resources, provider.WithResourceIndicatorsRequired()),
 		provider.WithLocalhostRedirectURIs(),
 		provider.WithClientIDMetadataDocument(s.store,
-			provider.WithCIMDHTTPClient(getHTTPClient),
+			provider.WithCIMDHTTPClient(func(context.Context) *http.Client { return documentClient }),
 			provider.WithCIMDClientHandler(func(ctx context.Context, c *goidc.Client) error {
 				// The consent step limits scopes to the profile.
 				c.ScopeIDs = strings.Join(cfg.AllScopes(), " ")
@@ -161,7 +162,7 @@ func (s *server) Mount(r *router.Router[*core.RequestEvent]) error {
 			"scopes_supported":                               s.cfg.AllScopes(),
 			"response_types_supported":                       []string{"code"},
 			"response_modes_supported":                       []string{"query"},
-			"grant_types_supported":                          []string{"authorization_code", "refresh_token"},
+			"grant_types_supported":                          grantTypes,
 			"code_challenge_methods_supported":               []string{"S256"},
 			"token_endpoint_auth_methods_supported":          []string{"none"},
 			"revocation_endpoint_auth_methods_supported":     []string{"none"},

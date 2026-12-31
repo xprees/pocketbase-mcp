@@ -28,6 +28,7 @@ The owner approved these. Do not relax one without asking.
 - Since v0.42.0 the `pbRejectUnknownToken` middleware returns 401 for tokens PocketBase did not issue. Unbind it on the MCP paths only, with `apis.DefaultRejectUnknownTokenMiddlewareId`, and authenticate every request in the handler.
 - `github.com/luikyv/go-oidc` (MIT, v0.27.0) is the OAuth server. Its CIMD support is marked experimental. Only `internal/oauth/oidc` may import it; everything else uses `oauth.AuthServer`. Run `oauthtest` on every update.
 - Its `Introspect` also accepts refresh tokens, and it fetches `sector_identifier_uri` from a client document without its own address check. The adapter covers both, and tests guard them.
+- It refuses a client document that lists a grant type we do not offer, and claude.ai lists `jwt-bearer`. `internal/oauth/oidc/clientdoc.go` removes such grant types first.
 - The MCP SDK logs a session for every request at the info level. `internal/server/log.go` drops those.
 - A binary in the temp directory starts in dev mode, which prints every SQL query. Use `--dev=false` in tests and measurements.
 - The MCP SDK runs tool handlers in their own goroutine. A panic there stops the whole server, so `internal/server` recovers from it.

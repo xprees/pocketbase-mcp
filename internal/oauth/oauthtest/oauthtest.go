@@ -313,6 +313,34 @@ func Run(t *testing.T, create New) {
 		}
 	})
 
+	// The document of claude.ai, as published in December 2026.
+	run("an app may list grant types that we do not have", func(t *testing.T) {
+		const id, back, jwtBearer = "https://claude.ai/oauth/mcp-oauth-client-metadata", "https://claude.ai/api/mcp/auth_callback", "urn:ietf:params:oauth:grant-type:jwt-bearer"
+		e := start(t)
+		doc := map[string]any{
+			"client_id": id, "client_name": "Claude", "client_uri": "https://claude.ai", "redirect_uris": []string{back},
+			"grant_types":    []string{"authorization_code", "refresh_token", jwtBearer},
+			"response_types": []string{"code"}, "token_endpoint_auth_method": "none",
+		}
+		e.fetched.docs[id] = doc
+		app := map[string]string{"client_id": id, "redirect_uri": back}
+		if a := e.authorize(users, app); a.body != "consent page" {
+			t.Fatalf("no consent page: %+v", a)
+		}
+		code := e.decide(oauth.DecisionApprove, e.User).location.Query().Get("code")
+		_, refresh := e.tokens(e.redeem(code, app))
+		e.tokens(e.token(url.Values{"grant_type": {"refresh_token"}, "refresh_token": {refresh}, "client_id": {id}}))
+
+		a := e.token(url.Values{"grant_type": {jwtBearer}, "assertion": {"x"}, "client_id": {id}})
+		check(t, a.status >= 400 && a.json["access_token"] == nil, "the other grant type works: %+v", a)
+
+		// Without a grant type in common, the app cannot work here.
+		const other = "https://other.example.com/client.json"
+		e.fetched.docs[other] = document(other, map[string]any{"grant_types": []string{jwtBearer}})
+		a = e.authorize(users, map[string]string{"client_id": other})
+		check(t, a.status >= 400 && strings.Contains(a.body, "invalid client"), "no common grant type: %+v", a)
+	})
+
 	run("sign-in", func(t *testing.T) {
 		e := start(t)
 		e.authorize(users, nil)
