@@ -14,7 +14,7 @@ RUN --mount=type=cache,target=/go/pkg/mod \
     go build -trimpath -ldflags "-s -w -X main.imageVersion=${IMAGE_VERSION}" \
     -o /out/pocketbase ./cmd/pocketbase
 
-FROM alpine:3.24
+FROM alpine:3.25
 RUN apk add --no-cache ca-certificates tzdata \
  && addgroup -g 10001 pocketbase \
  && adduser -D -H -u 10001 -G pocketbase pocketbase \
